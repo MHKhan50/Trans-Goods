@@ -1,0 +1,218 @@
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import { createApp, type App } from "../src/server.ts";
+
+let app: App;
+let base: string;
+
+before(async () => {
+  app = createApp({ dbPath: ":memory:" });
+  await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+});
+
+after(async () => {
+  await app.close();
+});
+
+async function call(method: string, path: string, body?: unknown, token?: string) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = (await res.json()) as Record<string, any>;
+  return { status: res.status, json };
+}
+
+const PICKUP = { lat: 31.4187, lng: 73.0791, address: "Clock Tower, Faisalabad" };
+const DROPOFF = { lat: 31.4504, lng: 73.1350, address: "Jinnah Colony, Faisalabad" };
+
+async function register(role: "customer" | "driver", phone: string, extra: Record<string, unknown> = {}) {
+  const r = await call("POST", "/api/auth/register", { role, name: `${role} ${phone.slice(-3)}`, phone, password: "secret-pass", ...extra });
+  assert.equal(r.status, 201, JSON.stringify(r.json));
+  return r.json.token as string;
+}
+
+/** Read Server-Sent Events until `predicate` matches one, or time out. */
+async function waitForEvent(token: string, name: string, predicate: (data: any) => boolean, trigger: () => Promise<unknown>) {
+  const ctrl = new AbortController();
+  const res = await fetch(`${base}/api/events?token=${token}`, { signal: ctrl.signal });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const timer = setTimeout(() => ctrl.abort(), 3000);
+  // wait for the hello event so the subscription is registered before triggering
+  let triggered = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx;
+      while ((idx = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        const ev = /^event: (.+)$/m.exec(block)?.[1];
+        const data = /^data: (.+)$/m.exec(block)?.[1];
+        if (ev === "hello" && !triggered) {
+          triggered = true;
+          await trigger();
+        } else if (ev === name && data && predicate(JSON.parse(data))) {
+          return JSON.parse(data);
+        }
+      }
+    }
+  } finally {
+    clearTimeout(timer);
+    ctrl.abort();
+  }
+  throw new Error(`event ${name} not received`);
+}
+
+test("health, config and static app are served with security headers", async () => {
+  const h = await call("GET", "/api/health");
+  assert.equal(h.json.ok, true);
+  const c = await call("GET", "/api/config");
+  assert.equal(c.json.vehicles.length, 4);
+  const page = await fetch(base + "/");
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'self'/);
+  assert.match(await page.text(), /TransGoods/);
+  const deep = await fetch(base + "/some/client/route");
+  assert.equal(deep.status, 200); // single-page app fallback
+  assert.equal((await fetch(base + "/missing.js")).status, 404);
+  assert.equal((await fetch(base + "/..%2f..%2fpackage.json")).status, 403);
+});
+
+test("registration and login validate input", async () => {
+  assert.equal((await call("POST", "/api/auth/register", { role: "admin" })).status, 400);
+  assert.equal((await call("POST", "/api/auth/register", { role: "customer", name: "Ali", phone: "123", password: "secret-pass" })).status, 400);
+  assert.equal((await call("POST", "/api/auth/register", { role: "driver", name: "Ali", phone: "03001110000", password: "secret-pass", vehicleType: "mazda" })).status, 400);
+  await register("customer", "03001110001");
+  assert.equal((await call("POST", "/api/auth/register", { role: "customer", name: "Again", phone: "+92 300 1110001", password: "secret-pass" })).status, 409);
+  assert.equal((await call("POST", "/api/auth/login", { phone: "03001110001", password: "wrong-pass" })).status, 401);
+  const ok = await call("POST", "/api/auth/login", { phone: "0300-1110001", password: "secret-pass" });
+  assert.equal(ok.status, 200);
+  const me = await call("GET", "/api/me", undefined, ok.json.token);
+  assert.equal(me.json.user.phone, "+923001110001");
+  assert.equal((await call("GET", "/api/me")).status, 401);
+  await call("POST", "/api/auth/logout", undefined, ok.json.token);
+  assert.equal((await call("GET", "/api/me", undefined, ok.json.token)).status, 401);
+});
+
+test("full trip: quote, book, live tracking, accept, steps, deliver, rate", async () => {
+  const customer = await register("customer", "03002220001");
+  const driver = await register("driver", "03002220002", { vehicleType: "mazda", plate: "fda-2026" });
+  const otherDriver = await register("driver", "03002220003", { vehicleType: "mazda", plate: "FDB-1" });
+  const truckDriver = await register("driver", "03002220004", { vehicleType: "truck", plate: "LES-99" });
+
+  // quote: all four vehicles, server-side fare
+  const q = await call("POST", "/api/quote", { pickup: PICKUP, dropoff: DROPOFF, helpers: 1 }, customer);
+  assert.equal(q.status, 200);
+  assert.equal(q.json.quotes.length, 4);
+  const mazdaQuote = q.json.quotes.find((x: any) => x.vehicle === "mazda");
+
+  // drivers go online near the pickup
+  for (const t of [driver, otherDriver, truckDriver]) {
+    assert.equal((await call("POST", "/api/driver/online", { online: true }, t)).status, 200);
+    assert.equal((await call("POST", "/api/driver/location", { lat: 31.42, lng: 73.08 }, t)).status, 200);
+  }
+  const near = await call("GET", `/api/drivers/nearby?lat=${PICKUP.lat}&lng=${PICKUP.lng}&vehicle=mazda`, undefined, customer);
+  assert.equal(near.json.drivers.length, 2);
+  assert.equal(near.json.drivers[0].phone, undefined); // no personal data in the nearby list
+
+  // booking: a driver gets a live "requests_changed" event
+  const created = await waitForEvent(driver, "requests_changed", () => true, () =>
+    call("POST", "/api/bookings", { vehicleType: "mazda", pickup: PICKUP, dropoff: DROPOFF, helpers: 1, notes: "Fridge and 2 beds", fareTotal: 1 }, customer),
+  );
+  assert.equal(created.reason, "new");
+  const active = await call("GET", "/api/bookings/active", undefined, customer);
+  const id = active.json.booking.id;
+  assert.equal(active.json.booking.status, "requested");
+  assert.equal(active.json.booking.fareTotal, mazdaQuote.total, "fare comes from the server, not the request body");
+  assert.equal((await call("POST", "/api/bookings", { vehicleType: "mazda", pickup: PICKUP, dropoff: DROPOFF }, customer)).status, 409);
+
+  // only mazda drivers see it; customers cannot use driver endpoints
+  assert.equal((await call("GET", "/api/driver/requests", undefined, driver)).json.requests.length, 1);
+  assert.equal((await call("GET", "/api/driver/requests", undefined, truckDriver)).json.requests.length, 0);
+  assert.equal((await call("GET", "/api/driver/requests", undefined, customer)).status, 403);
+  assert.equal((await call("POST", `/api/bookings/${id}/accept`, undefined, truckDriver)).status, 409);
+  const reqView = (await call("GET", "/api/driver/requests", undefined, driver)).json.requests[0];
+  assert.equal(reqView.counterpart.phone, undefined, "customer phone hidden before accepting");
+
+  // accept: customer is told live; second driver loses the race
+  const accepted = await waitForEvent(customer, "booking", (b) => b.status === "accepted", () => call("POST", `/api/bookings/${id}/accept`, undefined, driver));
+  assert.equal(accepted.counterpart.plate, "FDA-2026");
+  assert.equal(accepted.counterpart.phone, "+923002220002");
+  assert.equal((await call("POST", `/api/bookings/${id}/accept`, undefined, otherDriver)).status, 409);
+  assert.equal((await call("GET", `/api/bookings/${id}`, undefined, otherDriver)).status, 404);
+
+  // live location reaches the customer
+  const loc = await waitForEvent(customer, "driver_location", (d) => d.bookingId === id, () => call("POST", "/api/driver/location", { lat: 31.425, lng: 73.09 }, driver));
+  assert.equal(loc.lat, 31.425);
+
+  // steps cannot be skipped
+  assert.equal((await call("POST", `/api/bookings/${id}/status`, { status: "delivered" }, driver)).status, 409);
+  for (const s of ["arrived", "loading"]) {
+    assert.equal((await call("POST", `/api/bookings/${id}/status`, { status: s }, driver)).status, 200);
+  }
+  assert.equal((await call("POST", `/api/bookings/${id}/cancel`, undefined, customer)).status, 409, "no cancelling once loading started");
+  for (const s of ["in_transit", "delivered"]) {
+    assert.equal((await call("POST", `/api/bookings/${id}/status`, { status: s }, driver)).status, 200);
+  }
+
+  // rating
+  assert.equal((await call("POST", `/api/bookings/${id}/rate`, { rating: 6 }, customer)).status, 400);
+  const rated = await call("POST", `/api/bookings/${id}/rate`, { rating: 5, comment: "Careful with the fridge" }, customer);
+  assert.equal(rated.json.booking.rating, 5);
+  assert.equal((await call("POST", `/api/bookings/${id}/rate`, { rating: 4 }, customer)).status, 409);
+  assert.equal(rated.json.booking.counterpart.phone, undefined, "phone hidden after the trip");
+  assert.deepEqual(rated.json.booking.events.map((e: any) => e.status), ["requested", "accepted", "arrived", "loading", "in_transit", "delivered"]);
+
+  // history and driver stats
+  assert.equal((await call("GET", "/api/bookings/history", undefined, customer)).json.bookings.length, 1);
+  const me = await call("GET", "/api/me", undefined, driver);
+  assert.equal(me.json.user.driver.stats.trips, 1);
+  assert.equal(me.json.user.driver.stats.earnings, mazdaQuote.total);
+  assert.equal(me.json.user.driver.stats.rating, 5);
+});
+
+test("cancelling: customer before pickup, driver after accepting, never someone else's", async () => {
+  const customer = await register("customer", "03003330001");
+  const stranger = await register("customer", "03003330002");
+  const driver = await register("driver", "03003330003", { vehicleType: "loader", plate: "FDC-7" });
+  const b1 = (await call("POST", "/api/bookings", { vehicleType: "loader", pickup: PICKUP, dropoff: DROPOFF }, customer)).json.booking;
+  assert.equal((await call("POST", `/api/bookings/${b1.id}/cancel`, undefined, stranger)).status, 404);
+  assert.equal((await call("POST", `/api/bookings/${b1.id}/cancel`, undefined, driver)).status, 404);
+  const c1 = await call("POST", `/api/bookings/${b1.id}/cancel`, undefined, customer);
+  assert.equal(c1.json.booking.status, "cancelled");
+  assert.equal(c1.json.booking.cancelledBy, "customer");
+
+  const b2 = (await call("POST", "/api/bookings", { vehicleType: "loader", pickup: PICKUP, dropoff: DROPOFF }, customer)).json.booking;
+  assert.equal((await call("POST", `/api/bookings/${b2.id}/accept`, undefined, driver)).status, 409, "offline driver cannot accept");
+  await call("POST", "/api/driver/online", { online: true }, driver);
+  assert.equal((await call("POST", `/api/bookings/${b2.id}/accept`, undefined, driver)).status, 200);
+  const c2 = await call("POST", `/api/bookings/${b2.id}/cancel`, undefined, driver);
+  assert.equal(c2.json.booking.cancelledBy, "driver");
+});
+
+test("booking input is validated", async () => {
+  const customer = await register("customer", "03004440001");
+  const bad = [
+    { vehicleType: "bus", pickup: PICKUP, dropoff: DROPOFF },
+    { vehicleType: "truck", pickup: { lat: 999, lng: 0 }, dropoff: DROPOFF },
+    { vehicleType: "truck", pickup: PICKUP, dropoff: PICKUP },
+    { vehicleType: "truck", pickup: PICKUP, dropoff: DROPOFF, helpers: 9 },
+    { vehicleType: "truck", pickup: PICKUP, dropoff: DROPOFF, scheduledAt: "2001-01-01T00:00:00Z" },
+    { vehicleType: "truck", pickup: PICKUP, dropoff: { lat: 24.86, lng: 67.0, address: "Karachi" } },
+  ];
+  for (const body of bad) assert.equal((await call("POST", "/api/bookings", body, customer)).status, 400, JSON.stringify(body));
+  const res = await fetch(base + "/api/bookings", { method: "POST", headers: { Authorization: "Bearer x" }, body: "{" });
+  assert.equal(res.status, 401);
+  const tomorrow = new Date(Date.now() + 86_400_000).toISOString();
+  const ok = await call("POST", "/api/bookings", { vehicleType: "truck", pickup: PICKUP, dropoff: DROPOFF, scheduledAt: tomorrow }, customer);
+  assert.equal(ok.status, 201);
+  assert.equal(ok.json.booking.scheduledAt, Date.parse(tomorrow));
+});

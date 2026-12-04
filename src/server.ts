@@ -1,0 +1,437 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { fileURLToPath } from "node:url";
+import { dirname, join } from "node:path";
+import { Store, type BookingRow, type UserRow } from "./db.ts";
+import { EventHub } from "./events.ts";
+import { HttpError, openEventStream, readJson, sendJson, serveStatic } from "./http.ts";
+import { hashPassword, hashToken, newToken, RateLimiter, SESSION_DAYS, verifyPassword } from "./auth.ts";
+import { HELPER_FEE, isVehicleType, MAX_HELPERS, quoteFare, VEHICLE_TYPES, VEHICLES } from "./domain/fare.ts";
+import { canTransition, isActive, isBookingStatus } from "./domain/booking.ts";
+import { nearbyDrivers, requestsForDriver } from "./domain/matching.ts";
+import { isValidPoint } from "./domain/geo.ts";
+import { cleanText, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword } from "./domain/validation.ts";
+import type { Role } from "./domain/types.ts";
+
+export const VERSION = "2.0.0";
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
+export interface AppOptions {
+  dbPath?: string;
+  publicDir?: string;
+}
+
+export interface App {
+  server: Server;
+  store: Store;
+  hub: EventHub;
+  close(): Promise<void>;
+}
+
+type Ctx = { req: IncomingMessage; res: ServerResponse; url: URL; params: string[] };
+type Handler = (ctx: Ctx) => Promise<void> | void;
+
+export function createApp(opts: AppOptions = {}): App {
+  const store = new Store(opts.dbPath ?? ":memory:");
+  const hub = new EventHub();
+  const publicDir = opts.publicDir ?? join(ROOT, "public");
+  const loginLimiter = new RateLimiter(10, 15 * 60_000);
+
+  // ---------- helpers ----------
+
+  function bearer(req: IncomingMessage, url: URL): string | null {
+    const h = req.headers.authorization;
+    if (h?.startsWith("Bearer ")) return h.slice(7).trim();
+    return url.searchParams.get("token"); // EventSource cannot set headers
+  }
+
+  function auth(ctx: Ctx, role?: Role): UserRow {
+    const token = bearer(ctx.req, ctx.url);
+    const user = token ? store.sessionUser(hashToken(token)) : undefined;
+    if (!user) throw new HttpError(401, "please sign in");
+    if (role && user.role !== role) throw new HttpError(403, `only a ${role} can do this`);
+    return user;
+  }
+
+  function issueSession(userId: number): string {
+    const token = newToken();
+    store.saveSession(hashToken(token), userId, Date.now() + SESSION_DAYS * 86_400_000);
+    return token;
+  }
+
+  function publicUser(u: UserRow) {
+    const d = u.role === "driver" ? store.driver(u.id) : undefined;
+    return {
+      id: u.id,
+      role: u.role,
+      name: u.name,
+      phone: u.phone,
+      driver: d ? { vehicleType: d.vehicle_type, plate: d.plate, online: d.online === 1, stats: store.driverStats(u.id) } : undefined,
+    };
+  }
+
+  function bookingFor(b: BookingRow, viewer: UserRow) {
+    const showContact = isActive(b.status) && b.driver_id !== null;
+    let counterpart: Record<string, unknown> | null = null;
+    if (viewer.role === "customer" && b.driver_id) {
+      const u = store.userById(b.driver_id);
+      const d = store.driver(b.driver_id);
+      const stats = store.driverStats(b.driver_id);
+      counterpart = {
+        name: u?.name,
+        phone: showContact ? u?.phone : undefined,
+        plate: d?.plate,
+        vehicleType: d?.vehicle_type,
+        rating: stats.rating === null ? null : Math.round(stats.rating * 10) / 10,
+        trips: stats.trips,
+        location: showContact && d?.lat != null && d?.lng != null ? { lat: d.lat, lng: d.lng, at: d.location_updated_at } : null,
+      };
+    } else if (viewer.role === "driver") {
+      const u = store.userById(b.customer_id);
+      counterpart = { name: u?.name, phone: showContact && b.driver_id === viewer.id ? u?.phone : undefined };
+    }
+    return {
+      id: b.id,
+      status: b.status,
+      vehicleType: b.vehicle_type,
+      pickup: { lat: b.pickup_lat, lng: b.pickup_lng, address: b.pickup_address },
+      dropoff: { lat: b.dropoff_lat, lng: b.dropoff_lng, address: b.dropoff_address },
+      helpers: b.helpers,
+      notes: b.notes,
+      scheduledAt: b.scheduled_at,
+      fare: JSON.parse(b.fare_json),
+      fareTotal: b.fare_total,
+      distanceKm: b.distance_km,
+      createdAt: b.created_at,
+      updatedAt: b.updated_at,
+      cancelledBy: b.cancelled_by,
+      rating: b.rating,
+      ratingComment: b.rating_comment,
+      events: store.events(b.id),
+      counterpart,
+    };
+  }
+
+  function partyBooking(id: number, user: UserRow): BookingRow {
+    const b = store.booking(id);
+    if (!b || (b.customer_id !== user.id && b.driver_id !== user.id)) throw new HttpError(404, "booking not found");
+    return b;
+  }
+
+  function onlineDriversFor(vehicleType: string): number[] {
+    return store.allDrivers().filter((d) => d.online === 1 && d.vehicle_type === vehicleType).map((d) => d.user_id);
+  }
+
+  function pushBooking(b: BookingRow): void {
+    const fresh = store.booking(b.id)!;
+    const customer = store.userById(fresh.customer_id)!;
+    hub.send(fresh.customer_id, "booking", bookingFor(fresh, customer));
+    if (fresh.driver_id) {
+      const driver = store.userById(fresh.driver_id)!;
+      hub.send(fresh.driver_id, "booking", bookingFor(fresh, driver));
+    }
+  }
+
+  function bookingId(ctx: Ctx): number {
+    const id = Number(ctx.params[0]);
+    if (!Number.isInteger(id) || id <= 0) throw new HttpError(400, "invalid booking id");
+    return id;
+  }
+
+  // ---------- routes ----------
+
+  const routes: Array<[string, RegExp, Handler]> = [];
+  const route = (method: string, pattern: string, h: Handler) =>
+    routes.push([method, new RegExp("^" + pattern.replace(/:id/g, "(\\d+)") + "$"), h]);
+
+  route("GET", "/api/health", ({ res }) => sendJson(res, 200, { ok: true, version: VERSION }));
+
+  route("GET", "/api/config", ({ res }) =>
+    sendJson(res, 200, { version: VERSION, currency: "PKR", vehicles: VEHICLE_TYPES.map((t) => VEHICLES[t]), helperFee: HELPER_FEE, maxHelpers: MAX_HELPERS }),
+  );
+
+  route("POST", "/api/auth/register", async ({ req, res }) => {
+    const body = await readJson(req);
+    const role = body.role;
+    if (role !== "customer" && role !== "driver") throw new HttpError(400, "role must be customer or driver");
+    const name = cleanText(body.name, 60);
+    if (name.length < 2) throw new HttpError(400, "please enter your name");
+    const phone = normalizePkMobile(body.phone);
+    if (!phone) throw new HttpError(400, "enter a Pakistani mobile number, e.g. 0300 1234567");
+    const pwError = validatePassword(body.password);
+    if (pwError) throw new HttpError(400, pwError);
+    let driver: { vehicleType: (typeof VEHICLE_TYPES)[number]; plate: string } | undefined;
+    if (role === "driver") {
+      if (!isVehicleType(body.vehicleType)) throw new HttpError(400, "choose your vehicle type");
+      const plate = normalizePlate(body.plate);
+      if (!plate) throw new HttpError(400, "enter the vehicle number plate, e.g. FDA-1234");
+      driver = { vehicleType: body.vehicleType, plate };
+    }
+    if (store.userByPhone(phone)) throw new HttpError(409, "this mobile number is already registered");
+    const id = store.createUser({ role, name, phone, passwordHash: hashPassword(body.password as string) }, driver);
+    sendJson(res, 201, { token: issueSession(id), user: publicUser(store.userById(id)!) });
+  });
+
+  route("POST", "/api/auth/login", async ({ req, res }) => {
+    const body = await readJson(req);
+    const phone = normalizePkMobile(body.phone);
+    const key = `${req.socket.remoteAddress}|${phone ?? ""}`;
+    if (!loginLimiter.allow(key)) throw new HttpError(429, "too many attempts, please wait 15 minutes");
+    const user = phone ? store.userByPhone(phone) : undefined;
+    if (!user || typeof body.password !== "string" || !verifyPassword(body.password, user.password_hash)) {
+      throw new HttpError(401, "wrong mobile number or password");
+    }
+    sendJson(res, 200, { token: issueSession(user.id), user: publicUser(user) });
+  });
+
+  route("POST", "/api/auth/logout", (ctx) => {
+    auth(ctx);
+    store.deleteSession(hashToken(bearer(ctx.req, ctx.url)!));
+    sendJson(ctx.res, 200, { ok: true });
+  });
+
+  route("GET", "/api/me", (ctx) => sendJson(ctx.res, 200, { user: publicUser(auth(ctx)) }));
+
+  route("POST", "/api/quote", async (ctx) => {
+    auth(ctx);
+    const body = await readJson(ctx.req);
+    if (!isValidPoint(body.pickup) || !isValidPoint(body.dropoff)) throw new HttpError(400, "pickup and drop-off locations are required");
+    const helpers = body.helpers === undefined ? 0 : Number(body.helpers);
+    const sched = parseSchedule(body.scheduledAt);
+    if (!sched.ok) throw new HttpError(400, sched.error);
+    const when = new Date(sched.at ?? Date.now());
+    try {
+      sendJson(ctx.res, 200, { quotes: VEHICLE_TYPES.map((t) => quoteFare(t, body.pickup as never, body.dropoff as never, helpers, when)) });
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+  });
+
+  route("GET", "/api/drivers/nearby", (ctx) => {
+    auth(ctx, "customer");
+    const at = { lat: Number(ctx.url.searchParams.get("lat")), lng: Number(ctx.url.searchParams.get("lng")) };
+    if (!isValidPoint(at)) throw new HttpError(400, "lat and lng are required");
+    const v = ctx.url.searchParams.get("vehicle");
+    const list = nearbyDrivers(
+      store.allDrivers().map((d) => ({
+        id: d.user_id,
+        vehicleType: d.vehicle_type,
+        online: d.online === 1,
+        busy: d.busy === 1,
+        location: d.lat != null && d.lng != null ? { lat: d.lat, lng: d.lng } : null,
+        locationUpdatedAt: d.location_updated_at,
+        rating: d.rating,
+      })),
+      at,
+      isVehicleType(v) ? v : null,
+    );
+    // Positions are rounded to about 100 m so customers cannot track a driver who is not theirs.
+    sendJson(ctx.res, 200, {
+      drivers: list.slice(0, 30).map((d) => ({
+        vehicleType: d.vehicleType,
+        lat: Math.round(d.location!.lat * 1000) / 1000,
+        lng: Math.round(d.location!.lng * 1000) / 1000,
+        distanceKm: d.distanceKm,
+      })),
+    });
+  });
+
+  route("POST", "/api/bookings", async (ctx) => {
+    const user = auth(ctx, "customer");
+    if (store.activeBookingForCustomer(user.id)) throw new HttpError(409, "you already have an active booking");
+    const body = await readJson(ctx.req);
+    if (!isVehicleType(body.vehicleType)) throw new HttpError(400, "choose a vehicle type");
+    const pickup = parsePlace(body.pickup);
+    const dropoff = parsePlace(body.dropoff);
+    if (!pickup || !dropoff) throw new HttpError(400, "pickup and drop-off locations are required");
+    const helpers = body.helpers === undefined ? 0 : Number(body.helpers);
+    const sched = parseSchedule(body.scheduledAt);
+    if (!sched.ok) throw new HttpError(400, sched.error);
+    let fare;
+    try {
+      fare = quoteFare(body.vehicleType, pickup, dropoff, helpers, new Date(sched.at ?? Date.now()));
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
+    if (fare.distanceKm < 0.2) throw new HttpError(400, "pickup and drop-off are the same place");
+    if (fare.distanceKm > 300) throw new HttpError(400, "this service covers trips up to 300 km");
+    // The fare is always calculated on the server, so the price cannot be changed by the app.
+    const id = store.createBooking({
+      customerId: user.id,
+      vehicleType: body.vehicleType,
+      pickup,
+      dropoff,
+      helpers,
+      notes: cleanText(body.notes, 300),
+      scheduledAt: sched.at,
+      fare,
+    });
+    const b = store.booking(id)!;
+    hub.sendMany(onlineDriversFor(b.vehicle_type), "requests_changed", { reason: "new" });
+    sendJson(ctx.res, 201, { booking: bookingFor(b, user) });
+  });
+
+  route("GET", "/api/bookings/active", (ctx) => {
+    const user = auth(ctx);
+    const b = user.role === "customer" ? store.activeBookingForCustomer(user.id) : store.activeBookingForDriver(user.id);
+    sendJson(ctx.res, 200, { booking: b ? bookingFor(b, user) : null });
+  });
+
+  route("GET", "/api/bookings/history", (ctx) => {
+    const user = auth(ctx);
+    sendJson(ctx.res, 200, { bookings: store.history(user.id, user.role).map((b) => bookingFor(b, user)) });
+  });
+
+  route("GET", "/api/bookings/:id", (ctx) => {
+    const user = auth(ctx);
+    sendJson(ctx.res, 200, { booking: bookingFor(partyBooking(bookingId(ctx), user), user) });
+  });
+
+  route("POST", "/api/bookings/:id/cancel", (ctx) => {
+    const user = auth(ctx);
+    const id = bookingId(ctx);
+    const b = store.booking(id);
+    // A driver may see an open request before accepting it, but may only cancel one assigned to them.
+    if (!b || (b.customer_id !== user.id && b.driver_id !== user.id)) throw new HttpError(404, "booking not found");
+    if (!canTransition(b.status, "cancelled", user.role)) throw new HttpError(409, `a booking that is ${b.status.replace("_", " ")} cannot be cancelled`);
+    if (!store.setStatus(id, b.status, "cancelled", user.role)) throw new HttpError(409, "the booking changed, please refresh");
+    const fresh = store.booking(id)!;
+    pushBooking(fresh);
+    if (b.status === "requested") hub.sendMany(onlineDriversFor(b.vehicle_type), "requests_changed", { reason: "cancelled" });
+    sendJson(ctx.res, 200, { booking: bookingFor(fresh, user) });
+  });
+
+  route("POST", "/api/bookings/:id/rate", async (ctx) => {
+    const user = auth(ctx, "customer");
+    const b = partyBooking(bookingId(ctx), user);
+    const body = await readJson(ctx.req);
+    const rating = Number(body.rating);
+    if (!Number.isInteger(rating) || rating < 1 || rating > 5) throw new HttpError(400, "rating must be 1 to 5 stars");
+    if (b.status !== "delivered") throw new HttpError(409, "you can rate only a delivered booking");
+    if (!store.rate(b.id, rating, cleanText(body.comment, 300))) throw new HttpError(409, "this booking is already rated");
+    const fresh = store.booking(b.id)!;
+    pushBooking(fresh);
+    sendJson(ctx.res, 200, { booking: bookingFor(fresh, user) });
+  });
+
+  route("POST", "/api/driver/online", async (ctx) => {
+    const user = auth(ctx, "driver");
+    const body = await readJson(ctx.req);
+    store.setOnline(user.id, body.online === true);
+    sendJson(ctx.res, 200, { user: publicUser(user) });
+  });
+
+  route("POST", "/api/driver/location", async (ctx) => {
+    const user = auth(ctx, "driver");
+    const body = await readJson(ctx.req);
+    if (!isValidPoint(body)) throw new HttpError(400, "lat and lng are required");
+    const { lat, lng } = body as { lat: number; lng: number };
+    store.setLocation(user.id, lat, lng);
+    const active = store.activeBookingForDriver(user.id);
+    if (active) hub.send(active.customer_id, "driver_location", { bookingId: active.id, lat, lng, at: Date.now() });
+    sendJson(ctx.res, 200, { ok: true });
+  });
+
+  route("GET", "/api/driver/requests", (ctx) => {
+    const user = auth(ctx, "driver");
+    const d = store.driver(user.id)!;
+    const location = d.lat != null && d.lng != null ? { lat: d.lat, lng: d.lng } : null;
+    const rows = store.openRequests(d.vehicle_type);
+    const byId = new Map(rows.map((b) => [b.id, b]));
+    const ranked = requestsForDriver(
+      rows.map((b) => ({ id: b.id, vehicleType: b.vehicle_type, pickup: { lat: b.pickup_lat, lng: b.pickup_lng } })),
+      { vehicleType: d.vehicle_type, location },
+    );
+    const requests = ranked.map((r) => ({ ...bookingFor(byId.get(r.id)!, user), distanceToPickupKm: r.distanceKm }));
+    sendJson(ctx.res, 200, { online: d.online === 1, located: location !== null, requests });
+  });
+
+  route("POST", "/api/bookings/:id/accept", (ctx) => {
+    const user = auth(ctx, "driver");
+    const id = bookingId(ctx);
+    const b = store.booking(id);
+    const d = store.driver(user.id)!;
+    if (!b) throw new HttpError(404, "booking not found");
+    if (d.online !== 1) throw new HttpError(409, "go online before accepting a job");
+    if (b.vehicle_type !== d.vehicle_type) throw new HttpError(409, "this job needs a different vehicle type");
+    if (!store.acceptBooking(id, user.id)) throw new HttpError(409, "this job was taken by another driver or you already have an active job");
+    const fresh = store.booking(id)!;
+    pushBooking(fresh);
+    hub.sendMany(onlineDriversFor(fresh.vehicle_type).filter((x) => x !== user.id), "requests_changed", { reason: "taken" });
+    sendJson(ctx.res, 200, { booking: bookingFor(fresh, user) });
+  });
+
+  route("POST", "/api/bookings/:id/status", async (ctx) => {
+    const user = auth(ctx, "driver");
+    const b = partyBooking(bookingId(ctx), user);
+    const body = await readJson(ctx.req);
+    const to = body.status;
+    if (!isBookingStatus(to) || to === "cancelled") throw new HttpError(400, "invalid status");
+    if (b.driver_id !== user.id || !canTransition(b.status, to, "driver")) {
+      throw new HttpError(409, `cannot move from ${b.status} to ${to}`);
+    }
+    if (!store.setStatus(b.id, b.status, to, "driver")) throw new HttpError(409, "the booking changed, please refresh");
+    const fresh = store.booking(b.id)!;
+    pushBooking(fresh);
+    sendJson(ctx.res, 200, { booking: bookingFor(fresh, user) });
+  });
+
+  route("GET", "/api/events", (ctx) => {
+    const user = auth(ctx);
+    openEventStream(ctx.res);
+    hub.add(user.id, ctx.res);
+    ctx.res.write(`event: hello\ndata: ${JSON.stringify({ userId: user.id })}\n\n`);
+  });
+
+  // ---------- server ----------
+
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url ?? "/", "http://localhost");
+    try {
+      if (url.pathname.startsWith("/api/")) {
+        for (const [method, re, handler] of routes) {
+          const m = re.exec(url.pathname);
+          if (m && method === req.method) {
+            await handler({ req, res, url, params: m.slice(1) });
+            return;
+          }
+        }
+        throw new HttpError(404, "not found");
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method not allowed");
+      await serveStatic(publicDir, url.pathname, res);
+    } catch (err) {
+      const status = err instanceof HttpError ? err.status : 500;
+      if (status === 500) console.error(err);
+      if (!res.headersSent) sendJson(res, status, { error: status === 500 ? "something went wrong" : (err as Error).message });
+      else res.end();
+    }
+  });
+
+  return {
+    server,
+    store,
+    hub,
+    close: () =>
+      new Promise<void>((resolve) => {
+        hub.close();
+        server.close(() => {
+          store.close();
+          resolve();
+        });
+        server.closeAllConnections();
+      }),
+  };
+}
+
+// Start the server when run directly: `npm start`.
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const port = Number(process.env.PORT ?? 3000);
+  const dbPath = process.env.DB_PATH ?? join(ROOT, "data", "transgoods.db");
+  const { mkdirSync } = await import("node:fs");
+  if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
+  const app = createApp({ dbPath });
+  app.server.listen(port, () => console.log(`TransGoods ${VERSION} running on http://localhost:${port}`));
+  const stop = () => app.close().then(() => process.exit(0));
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+}

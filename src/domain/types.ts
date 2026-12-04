@@ -1,0 +1,43 @@
+export type Role = "customer" | "driver";
+
+export type VehicleType = "loader" | "pickup" | "mazda" | "truck";
+
+export type BookingStatus =
+  | "requested"
+  | "accepted"
+  | "arrived"
+  | "loading"
+  | "in_transit"
+  | "delivered"
+  | "cancelled";
+
+export interface Point {
+  lat: number;
+  lng: number;
+}
+
+export interface Place extends Point {
+  address: string;
+}
+
+export interface VehicleSpec {
+  type: VehicleType;
+  name: string;
+  nameUr: string;
+  capacityKg: number;
+  baseFare: number;
+  perKm: number;
+  minimumFare: number;
+}
+
+export interface FareQuote {
+  vehicle: VehicleType;
+  distanceKm: number;
+  durationMin: number;
+  baseFare: number;
+  distanceFare: number;
+  helperFare: number;
+  nightSurcharge: number;
+  total: number;
+  currency: "PKR";
+}
