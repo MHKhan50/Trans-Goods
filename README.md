@@ -6,7 +6,7 @@ Version `2.0.0` · Node.js 22 · SQLite · installable web app (PWA) · English 
 
 Every day people in Faisalabad move house, shift a shop or send stock across the city. Finding a loader or a Mazda usually means going to a stand, bargaining, and hoping the driver turns up. TransGoods puts that on the phone: the customer sets pickup and drop-off, sees one fixed price for each vehicle, books, and watches the driver come. Drivers see nearby jobs for their vehicle, accept one, and move it step by step until delivery.
 
-Version 1 was my final-year BSCS project in 2019 (Android, Java and Firebase). Version 2 is a full rebuild of the same idea with a modern stack, a fare that cannot be changed by the app, and automated tests. The 2019 code is kept in [`legacy-2019/`](legacy-2019/).
+Version 1 was my final-year BSCS project in 2019 (Android, Java and Firebase). Version 2 is a full rebuild of the same idea with a modern stack, a fare that cannot be changed by the app, and automated tests.
 
 ## What it does
 

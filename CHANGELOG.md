@@ -14,4 +14,4 @@ Complete rebuild of the 2019 app.
 
 ## 1.0.0 (2019)
 
-Final-year BSCS project: Android app (Java, Firebase) for booking loaders, Mazda and trucks in Faisalabad, with Google Maps location. The original code is kept in `legacy-2019/`.
+Final-year BSCS project: Android app (Java, Firebase) for booking loaders, Mazda and trucks in Faisalabad, with Google Maps location.
