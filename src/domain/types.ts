@@ -1,4 +1,7 @@
-export type Role = "customer" | "driver";
+export type Role = "customer" | "driver" | "operator";
+
+/** A driver can go online only once an operator has checked their CNIC and licence. */
+export type DriverStatus = "pending" | "verified" | "suspended";
 
 export type VehicleType = "loader" | "pickup" | "mazda" | "truck";
 

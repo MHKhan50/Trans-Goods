@@ -9,10 +9,10 @@ import { HELPER_FEE, isVehicleType, MAX_HELPERS, quoteFare, VEHICLE_TYPES, VEHIC
 import { canTransition, isActive, isBookingStatus } from "./domain/booking.ts";
 import { nearbyDrivers, requestsForDriver } from "./domain/matching.ts";
 import { isValidPoint } from "./domain/geo.ts";
-import { cleanText, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword } from "./domain/validation.ts";
-import type { Role } from "./domain/types.ts";
+import { cleanText, normalizeCnic, normalizeLicence, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword } from "./domain/validation.ts";
+import type { BookingStatus, DriverStatus, Role } from "./domain/types.ts";
 
-export const VERSION = "2.0.0";
+export const VERSION = "2.1.0";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export interface AppOptions {
@@ -65,7 +65,16 @@ export function createApp(opts: AppOptions = {}): App {
       role: u.role,
       name: u.name,
       phone: u.phone,
-      driver: d ? { vehicleType: d.vehicle_type, plate: d.plate, online: d.online === 1, stats: store.driverStats(u.id) } : undefined,
+      driver: d
+        ? {
+            vehicleType: d.vehicle_type,
+            plate: d.plate,
+            online: d.online === 1,
+            status: d.status,
+            reviewNote: d.status === "verified" ? null : d.review_note,
+            stats: store.driverStats(u.id),
+          }
+        : undefined,
     };
   }
 
@@ -117,6 +126,34 @@ export function createApp(opts: AppOptions = {}): App {
     return b;
   }
 
+  /** A driver may take work only once verified by an operator and while not suspended. */
+  function requireVerified(userId: number): void {
+    const d = store.driver(userId)!;
+    if (d.status === "pending") throw new HttpError(403, "your account is waiting for verification by the TransGoods office");
+    if (d.status === "suspended") throw new HttpError(403, "your account is suspended, please contact the TransGoods office");
+  }
+
+  function operatorBooking(b: BookingRow & { customer_name?: string; driver_name?: string | null }) {
+    return {
+      id: b.id,
+      status: b.status,
+      vehicleType: b.vehicle_type,
+      pickup: b.pickup_address,
+      dropoff: b.dropoff_address,
+      fareTotal: b.fare_total,
+      distanceKm: b.distance_km,
+      helpers: b.helpers,
+      scheduledAt: b.scheduled_at,
+      createdAt: b.created_at,
+      updatedAt: b.updated_at,
+      cancelledBy: b.cancelled_by,
+      rating: b.rating,
+      customer: b.customer_name ?? store.userById(b.customer_id)?.name,
+      driver: b.driver_name ?? (b.driver_id ? store.userById(b.driver_id)?.name : null),
+      events: store.events(b.id),
+    };
+  }
+
   function onlineDriversFor(vehicleType: string): number[] {
     return store.allDrivers().filter((d) => d.online === 1 && d.vehicle_type === vehicleType).map((d) => d.user_id);
   }
@@ -159,12 +196,16 @@ export function createApp(opts: AppOptions = {}): App {
     if (!phone) throw new HttpError(400, "enter a Pakistani mobile number, e.g. 0300 1234567");
     const pwError = validatePassword(body.password);
     if (pwError) throw new HttpError(400, pwError);
-    let driver: { vehicleType: (typeof VEHICLE_TYPES)[number]; plate: string } | undefined;
+    let driver: { vehicleType: (typeof VEHICLE_TYPES)[number]; plate: string; cnic: string; licenceNo: string } | undefined;
     if (role === "driver") {
       if (!isVehicleType(body.vehicleType)) throw new HttpError(400, "choose your vehicle type");
       const plate = normalizePlate(body.plate);
       if (!plate) throw new HttpError(400, "enter the vehicle number plate, e.g. FDA-1234");
-      driver = { vehicleType: body.vehicleType, plate };
+      const cnic = normalizeCnic(body.cnic);
+      if (!cnic) throw new HttpError(400, "enter your 13-digit CNIC, e.g. 33100-1234567-1");
+      const licenceNo = normalizeLicence(body.licenceNo);
+      if (!licenceNo) throw new HttpError(400, "enter your driving licence number");
+      driver = { vehicleType: body.vehicleType, plate, cnic, licenceNo };
     }
     if (store.userByPhone(phone)) throw new HttpError(409, "this mobile number is already registered");
     const id = store.createUser({ role, name, phone, passwordHash: hashPassword(body.password as string) }, driver);
@@ -272,12 +313,14 @@ export function createApp(opts: AppOptions = {}): App {
 
   route("GET", "/api/bookings/active", (ctx) => {
     const user = auth(ctx);
+    if (user.role === "operator") return sendJson(ctx.res, 200, { booking: null });
     const b = user.role === "customer" ? store.activeBookingForCustomer(user.id) : store.activeBookingForDriver(user.id);
     sendJson(ctx.res, 200, { booking: b ? bookingFor(b, user) : null });
   });
 
   route("GET", "/api/bookings/history", (ctx) => {
     const user = auth(ctx);
+    if (user.role === "operator") throw new HttpError(403, "use the operator booking list");
     sendJson(ctx.res, 200, { bookings: store.history(user.id, user.role).map((b) => bookingFor(b, user)) });
   });
 
@@ -316,6 +359,7 @@ export function createApp(opts: AppOptions = {}): App {
   route("POST", "/api/driver/online", async (ctx) => {
     const user = auth(ctx, "driver");
     const body = await readJson(ctx.req);
+    if (body.online === true) requireVerified(user.id);
     store.setOnline(user.id, body.online === true);
     sendJson(ctx.res, 200, { user: publicUser(user) });
   });
@@ -351,6 +395,7 @@ export function createApp(opts: AppOptions = {}): App {
     const b = store.booking(id);
     const d = store.driver(user.id)!;
     if (!b) throw new HttpError(404, "booking not found");
+    requireVerified(user.id);
     if (d.online !== 1) throw new HttpError(409, "go online before accepting a job");
     if (b.vehicle_type !== d.vehicle_type) throw new HttpError(409, "this job needs a different vehicle type");
     if (!store.acceptBooking(id, user.id)) throw new HttpError(409, "this job was taken by another driver or you already have an active job");
@@ -373,6 +418,80 @@ export function createApp(opts: AppOptions = {}): App {
     const fresh = store.booking(b.id)!;
     pushBooking(fresh);
     sendJson(ctx.res, 200, { booking: bookingFor(fresh, user) });
+  });
+
+  // ---------- operator (TransGoods office) ----------
+
+  route("GET", "/api/admin/overview", (ctx) => {
+    auth(ctx, "operator");
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    sendJson(ctx.res, 200, { today: store.overview(start.getTime()), last7Days: store.overview(Date.now() - 7 * 86_400_000) });
+  });
+
+  route("GET", "/api/admin/drivers", (ctx) => {
+    auth(ctx, "operator");
+    const st = ctx.url.searchParams.get("status");
+    if (st && !["pending", "verified", "suspended"].includes(st)) throw new HttpError(400, "status must be pending, verified or suspended");
+    sendJson(ctx.res, 200, {
+      drivers: store.listDrivers((st as DriverStatus) || undefined).map((d) => ({
+        id: d.user_id,
+        name: d.name,
+        phone: d.phone,
+        vehicleType: d.vehicle_type,
+        plate: d.plate,
+        cnic: d.cnic,
+        licenceNo: d.licence_no,
+        status: d.status,
+        online: d.online === 1,
+        busy: d.busy === 1,
+        trips: d.trips,
+        rating: d.rating === null ? null : Math.round(d.rating * 10) / 10,
+        registeredAt: d.created_at,
+        reviewedAt: d.reviewed_at,
+        reviewNote: d.review_note,
+      })),
+    });
+  });
+
+  for (const [action, status] of [["verify", "verified"], ["suspend", "suspended"]] as const) {
+    route("POST", `/api/admin/drivers/:id/${action}`, async (ctx) => {
+      const op = auth(ctx, "operator");
+      const id = Number(ctx.params[0]);
+      const body = await readJson(ctx.req);
+      const note = cleanText(body.note, 200);
+      if (status === "suspended" && note.length < 3) throw new HttpError(400, "give a reason for the suspension");
+      if (!store.driver(id)) throw new HttpError(404, "driver not found");
+      if (status === "suspended" && store.activeBookingForDriver(id)) {
+        throw new HttpError(409, "this driver has a trip in progress; cancel or finish it first");
+      }
+      store.setDriverStatus(id, status, op.id, note);
+      hub.send(id, "account", { status, note });
+      sendJson(ctx.res, 200, { driver: publicUser(store.userById(id)!).driver });
+    });
+  }
+
+  route("GET", "/api/admin/bookings", (ctx) => {
+    auth(ctx, "operator");
+    const st = ctx.url.searchParams.get("status");
+    if (st && !isBookingStatus(st)) throw new HttpError(400, "unknown status");
+    const limit = Math.min(Math.max(Number(ctx.url.searchParams.get("limit") ?? 100) || 100, 1), 500);
+    sendJson(ctx.res, 200, { bookings: store.recentBookings((st as BookingStatus) || null, limit).map(operatorBooking) });
+  });
+
+  route("POST", "/api/admin/bookings/:id/cancel", async (ctx) => {
+    auth(ctx, "operator");
+    const id = bookingId(ctx);
+    const b = store.booking(id);
+    if (!b) throw new HttpError(404, "booking not found");
+    const body = await readJson(ctx.req);
+    if (cleanText(body.reason, 200).length < 3) throw new HttpError(400, "give a reason for cancelling");
+    if (!canTransition(b.status, "cancelled", "operator")) throw new HttpError(409, `a booking that is ${b.status.replace("_", " ")} cannot be cancelled`);
+    if (!store.setStatus(id, b.status, "cancelled", "operator")) throw new HttpError(409, "the booking changed, please refresh");
+    const fresh = store.booking(id)!;
+    pushBooking(fresh);
+    if (b.status === "requested") hub.sendMany(onlineDriversFor(b.vehicle_type), "requests_changed", { reason: "cancelled" });
+    sendJson(ctx.res, 200, { booking: operatorBooking(fresh) });
   });
 
   route("GET", "/api/events", (ctx) => {

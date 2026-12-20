@@ -6,11 +6,12 @@ import type { BookingStatus, Role } from "./types.ts";
  * from "requested" to "delivered" or go back to an earlier step.
  */
 const TRANSITIONS: Record<BookingStatus, Partial<Record<BookingStatus, Role[]>>> = {
-  requested: { accepted: ["driver"], cancelled: ["customer"] },
-  accepted: { arrived: ["driver"], cancelled: ["customer", "driver"] },
-  arrived: { loading: ["driver"], cancelled: ["customer", "driver"] },
-  loading: { in_transit: ["driver"] },
-  in_transit: { delivered: ["driver"] },
+  requested: { accepted: ["driver"], cancelled: ["customer", "operator"] },
+  accepted: { arrived: ["driver"], cancelled: ["customer", "driver", "operator"] },
+  arrived: { loading: ["driver"], cancelled: ["customer", "driver", "operator"] },
+  // Once goods are loaded only the operator can stop a trip (breakdown, dispute, emergency).
+  loading: { in_transit: ["driver"], cancelled: ["operator"] },
+  in_transit: { delivered: ["driver"], cancelled: ["operator"] },
   delivered: {},
   cancelled: {},
 };

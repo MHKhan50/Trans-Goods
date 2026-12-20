@@ -4,7 +4,7 @@ import { haversineKm, roadDistanceKm, etaMinutes, isValidPoint } from "../src/do
 import { quoteFare, isNightTime, roundUpTo10, VEHICLES, HELPER_FEE } from "../src/domain/fare.ts";
 import { canTransition, nextDriverStep, isActive } from "../src/domain/booking.ts";
 import { nearbyDrivers, requestsForDriver, type DriverCandidate } from "../src/domain/matching.ts";
-import { normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword, cleanText } from "../src/domain/validation.ts";
+import { normalizeCnic, normalizeLicence, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword, cleanText } from "../src/domain/validation.ts";
 
 const CLOCK_TOWER = { lat: 31.4187, lng: 73.0791 }; // Ghanta Ghar, Faisalabad
 const D_GROUND = { lat: 31.4229, lng: 73.0923 };
@@ -141,4 +141,20 @@ test("plates, places, text, schedules and passwords are validated", () => {
   assert.equal(parseSchedule("not a date", now).ok, false);
   assert.equal(validatePassword("short"), "password must be at least 8 characters");
   assert.equal(validatePassword("long enough"), null);
+});
+
+
+test("CNIC and licence numbers are checked and normalised", () => {
+  assert.equal(normalizeCnic("3310012345671"), "33100-1234567-1");
+  assert.equal(normalizeCnic("33100-1234567-1"), "33100-1234567-1");
+  assert.equal(normalizeCnic("33100-123456-1"), null);
+  assert.equal(normalizeLicence(" fsd-2020 1234 "), "FSD-20201234");
+  assert.equal(normalizeLicence("ab"), null);
+});
+
+test("only the office can cancel once goods are loaded", () => {
+  assert.equal(canTransition("loading", "cancelled", "customer"), false);
+  assert.equal(canTransition("loading", "cancelled", "operator"), true);
+  assert.equal(canTransition("in_transit", "cancelled", "driver"), false);
+  assert.equal(canTransition("delivered", "cancelled", "operator"), false);
 });

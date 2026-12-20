@@ -19,6 +19,20 @@ export function normalizePlate(input: unknown): string | null {
   return /^[A-Z]{1,4}[- ]?\d{0,2}[- ]?\d{1,4}$/.test(plate) ? plate : null;
 }
 
+/** Pakistani CNIC: 13 digits, stored as 12345-1234567-1. */
+export function normalizeCnic(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const d = input.replace(/[\s-]/g, "");
+  return /^\d{13}$/.test(d) ? `${d.slice(0, 5)}-${d.slice(5, 12)}-${d.slice(12)}` : null;
+}
+
+/** Driving licence number: letters, digits, dashes and slashes, 4-25 characters. */
+export function normalizeLicence(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const s = input.trim().toUpperCase().replace(/\s+/g, "");
+  return /^[A-Z0-9/-]{4,25}$/.test(s) ? s : null;
+}
+
 export function cleanText(input: unknown, maxLen: number): string {
   if (typeof input !== "string") return "";
   // Drop control characters, collapse whitespace, cap the length.

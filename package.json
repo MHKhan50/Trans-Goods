@@ -1,15 +1,18 @@
 {
   "name": "transgoods",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Book a loader, pickup, Mazda or truck for moving goods, with a fixed fare and live tracking.",
   "type": "module",
   "private": true,
   "license": "MIT",
   "author": "Muzammal Hussain",
-  "engines": { "node": ">=22.6" },
+  "engines": {
+    "node": ">=22.6"
+  },
   "scripts": {
     "start": "node --experimental-strip-types --experimental-sqlite --disable-warning=ExperimentalWarning src/server.ts",
     "seed": "node --experimental-strip-types --experimental-sqlite --disable-warning=ExperimentalWarning src/seed.ts",
-    "test": "node --experimental-strip-types --experimental-sqlite --disable-warning=ExperimentalWarning --test test/*.test.ts"
+    "test": "node --experimental-strip-types --experimental-sqlite --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "create-operator": "node --experimental-strip-types --experimental-sqlite --disable-warning=ExperimentalWarning src/create-operator.ts"
   }
 }

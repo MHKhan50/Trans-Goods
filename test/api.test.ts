@@ -29,9 +29,22 @@ async function call(method: string, path: string, body?: unknown, token?: string
 const PICKUP = { lat: 31.4187, lng: 73.0791, address: "Clock Tower, Faisalabad" };
 const DROPOFF = { lat: 31.4504, lng: 73.1350, address: "Jinnah Colony, Faisalabad" };
 
-async function register(role: "customer" | "driver", phone: string, extra: Record<string, unknown> = {}) {
-  const r = await call("POST", "/api/auth/register", { role, name: `${role} ${phone.slice(-3)}`, phone, password: "secret-pass", ...extra });
+const DRIVER_PAPERS = { cnic: "33100-1234567-1", licenceNo: "FSD-2020-1234" };
+
+/** Register an account. Drivers are verified straight away unless `pending` is set, as the office would do. */
+async function register(role: "customer" | "driver", phone: string, extra: Record<string, unknown> = {}, pending = false) {
+  const body = { role, name: `${role} ${phone.slice(-3)}`, phone, password: "secret-pass", ...(role === "driver" ? DRIVER_PAPERS : {}), ...extra };
+  const r = await call("POST", "/api/auth/register", body);
   assert.equal(r.status, 201, JSON.stringify(r.json));
+  if (role === "driver" && !pending) app.store.setDriverStatus(r.json.user.id, "verified", r.json.user.id, "test");
+  return r.json.token as string;
+}
+
+async function operatorToken(phone = "03005550000") {
+  const { hashPassword } = await import("../src/auth.ts");
+  app.store.createUser({ role: "operator", name: "Office", phone: "+92" + phone.slice(1), passwordHash: hashPassword("office-pass") });
+  const r = await call("POST", "/api/auth/login", { phone, password: "office-pass" });
+  assert.equal(r.status, 200);
   return r.json.token as string;
 }
 
@@ -215,4 +228,58 @@ test("booking input is validated", async () => {
   const ok = await call("POST", "/api/bookings", { vehicleType: "truck", pickup: PICKUP, dropoff: DROPOFF, scheduledAt: tomorrow }, customer);
   assert.equal(ok.status, 201);
   assert.equal(ok.json.booking.scheduledAt, Date.parse(tomorrow));
+});
+
+
+test("drivers must give CNIC and licence, and wait for the office before working", async () => {
+  const noPapers = await call("POST", "/api/auth/register", { role: "driver", name: "No Papers", phone: "03007770001", password: "secret-pass", vehicleType: "mazda", plate: "FDA-7001" });
+  assert.equal(noPapers.status, 400);
+  const badCnic = await call("POST", "/api/auth/register", { role: "driver", name: "Bad Cnic", phone: "03007770002", password: "secret-pass", vehicleType: "mazda", plate: "FDA-7002", cnic: "1234", licenceNo: "FSD-1" });
+  assert.equal(badCnic.status, 400);
+  const op = await operatorToken();
+  const driver = await register("driver", "03007770003", { vehicleType: "mazda", plate: "FDA-7003" }, true);
+  const me = await call("GET", "/api/me", undefined, driver);
+  assert.equal(me.json.user.driver.status, "pending");
+  assert.equal((await call("POST", "/api/driver/online", { online: true }, driver)).status, 403);
+
+  // only the office sees and decides
+  assert.equal((await call("GET", "/api/admin/drivers", undefined, driver)).status, 403);
+  const pending = await call("GET", "/api/admin/drivers?status=pending", undefined, op);
+  const row = pending.json.drivers.find((d: any) => d.plate === "FDA-7003");
+  assert.equal(row.cnic, "33100-1234567-1");
+  assert.equal((await call("POST", `/api/admin/drivers/${row.id}/verify`, {}, op)).status, 200);
+  assert.equal((await call("POST", "/api/driver/online", { online: true }, driver)).json.user.driver.online, true);
+
+  // suspension needs a reason and takes the driver offline
+  assert.equal((await call("POST", `/api/admin/drivers/${row.id}/suspend`, {}, op)).status, 400);
+  assert.equal((await call("POST", `/api/admin/drivers/${row.id}/suspend`, { note: "licence expired" }, op)).status, 200);
+  const after = await call("GET", "/api/me", undefined, driver);
+  assert.equal(after.json.user.driver.online, false);
+  assert.equal(after.json.user.driver.reviewNote, "licence expired");
+  assert.equal((await call("POST", "/api/driver/online", { online: true }, driver)).status, 403);
+  assert.equal((await call("POST", "/api/auth/register", { role: "operator", name: "X", phone: "03007770009", password: "secret-pass" })).status, 400);
+});
+
+test("the office sees totals and bookings and can stop a trip that is already loaded", async () => {
+  const op = await operatorToken("03005550001");
+  const customer = await register("customer", "03008880001");
+  const driver = await register("driver", "03008880002", { vehicleType: "truck", plate: "LES-8002" });
+  await call("POST", "/api/driver/online", { online: true }, driver);
+  await call("POST", "/api/driver/location", { lat: 31.42, lng: 73.08 }, driver);
+  const booked = await call("POST", "/api/bookings", { vehicleType: "truck", pickup: PICKUP, dropoff: DROPOFF, helpers: 0 }, customer);
+  const id = booked.json.booking.id;
+  await call("POST", `/api/bookings/${id}/accept`, {}, driver);
+  for (const s of ["arrived", "loading"]) await call("POST", `/api/bookings/${id}/status`, { status: s }, driver);
+  // the customer can no longer cancel once loading has started, the office can (with a reason)
+  assert.equal((await call("POST", `/api/bookings/${id}/cancel`, {}, customer)).status, 409);
+  assert.equal((await call("POST", `/api/admin/bookings/${id}/cancel`, {}, op)).status, 400);
+  const stopped = await call("POST", `/api/admin/bookings/${id}/cancel`, { reason: "vehicle broke down" }, op);
+  assert.equal(stopped.status, 200);
+  assert.equal(stopped.json.booking.cancelledBy, "operator");
+  const list = await call("GET", "/api/admin/bookings?status=cancelled", undefined, op);
+  assert.ok(list.json.bookings.some((b: any) => b.id === id && b.customer && b.driver));
+  const ov = await call("GET", "/api/admin/overview", undefined, op);
+  assert.ok(ov.json.today.bookings.cancelled >= 1);
+  assert.ok(ov.json.today.drivers.verified >= 1);
+  assert.equal((await call("GET", "/api/admin/overview", undefined, customer)).status, 403);
 });

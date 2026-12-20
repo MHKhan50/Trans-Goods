@@ -104,6 +104,9 @@ function showAuth(mode = "login") {
               <select name="vehicleType">${vehicles.map((v) => `<option value="${v.type}">${esc(vehicleName(v.type))}</option>`).join("")}</select>
             </label>
             <label>${t("plate")}<input name="plate" placeholder="FDA-1234" autocapitalize="characters" maxlength="15"></label>
+            <label>${t("cnic")}<input name="cnic" inputmode="numeric" placeholder="33100-1234567-1" maxlength="15"></label>
+            <label>${t("licenceNo")}<input name="licenceNo" autocapitalize="characters" maxlength="25"></label>
+            <p class="muted small">${t("papersNote")}</p>
           </div>` : ""}
         <button class="btn-primary" type="submit">${t(mode === "login" ? "signIn" : "createAccount")}</button>
       </form>
@@ -133,6 +136,7 @@ function showAuth(mode = "login") {
 async function renderShell() {
   stopBackground();
   updateTopbar();
+  if (state.user.role === "operator") return renderOffice();
   const isDriver = state.user.role === "driver";
   app.innerHTML = `
     <nav class="tabs" role="tablist">
@@ -167,6 +171,12 @@ async function renderShell() {
       }
     },
     requests_changed: () => isDriver && loadRequests(),
+    account: async (a) => {
+      await refreshMe();
+      if (a.status === "verified") toast(t("verifiedNow"));
+      if (a.status !== "verified") stopSharingLocation();
+      renderPanel();
+    },
   });
   if (isDriver) startDriver();
   else startCustomer();
@@ -544,6 +554,17 @@ function renderDriverMain() {
   if (!panel) return;
   const d = state.user.driver;
   const stats = d.stats;
+  if (d.status !== "verified" && !state.booking) {
+    const pending = d.status === "pending";
+    panel.innerHTML = `
+      <div class="notice ${pending ? "notice-yellow" : "notice-red"}">
+        <h2>${t(pending ? "pendingTitle" : "suspendedTitle")}</h2>
+        <p>${t(pending ? "pendingBody" : "suspendedBody")}</p>
+        ${!pending && d.reviewNote ? `<p class="small"><strong>${t("reason")}:</strong> ${esc(d.reviewNote)}</p>` : ""}
+        <p class="muted small">${esc(vehicleName(d.vehicleType))} · ${esc(d.plate)}</p>
+      </div>`;
+    return;
+  }
   const header = `
     <div class="driver-head">
       <button id="online" class="toggle ${d.online ? "on" : ""}" type="button" aria-pressed="${d.online}">
@@ -666,6 +687,142 @@ async function renderHistory() {
       renderPanel();
     };
   }
+}
+
+// ---------------- operator (TransGoods office) ----------------
+
+const office = { tab: "overview", driverFilter: "pending", bookingFilter: "" };
+const ACTIVE = ["requested", "accepted", "arrived", "loading", "in_transit"];
+
+function renderOffice() {
+  app.innerHTML = `
+    <nav class="tabs" role="tablist">
+      ${["overview", "drivers", "bookings"].map((k) => `<button role="tab" data-otab="${k}" aria-selected="${office.tab === k}">${t(k === "overview" ? "office_tab" : `${k}_tab`)}</button>`).join("")}
+    </nav>
+    <section id="office" class="card office"></section>`;
+  for (const b of app.querySelectorAll("[data-otab]")) {
+    b.onclick = () => {
+      office.tab = b.dataset.otab;
+      for (const x of app.querySelectorAll("[data-otab]")) x.setAttribute("aria-selected", String(x === b));
+      renderOfficePanel();
+    };
+  }
+  state.closeEvents = connectEvents({ booking: () => office.tab !== "drivers" && renderOfficePanel() });
+  state.timers.push(setInterval(() => office.tab === "overview" && renderOfficePanel(), 60_000));
+  renderOfficePanel();
+}
+
+function renderOfficePanel() {
+  if (office.tab === "drivers") return renderOfficeDrivers();
+  if (office.tab === "bookings") return renderOfficeBookings();
+  return renderOfficeOverview();
+}
+
+function statTiles(o) {
+  const n = (k) => o.bookings[k] ?? 0;
+  const total = Object.values(o.bookings).reduce((a, b) => a + b, 0);
+  const tiles = [
+    [t("bookingsN"), total], [t("activeN"), ACTIVE.reduce((a, k) => a + n(k), 0)], [t("deliveredN"), n("delivered")],
+    [t("cancelledN"), n("cancelled")], [t("deliveredFares"), money(o.deliveredFares)],
+  ];
+  return `<div class="tiles">${tiles.map(([label, v]) => `<div class="tile"><span class="muted small">${label}</span><strong>${v}</strong></div>`).join("")}</div>`;
+}
+
+async function renderOfficeOverview() {
+  const box = $("#office");
+  await guarded(async () => {
+    const { today, last7Days } = await api("GET", "/api/admin/overview");
+    if (office.tab !== "overview") return;
+    const d = today.drivers;
+    box.innerHTML = `
+      <h2>${t("today")}</h2>${statTiles(today)}
+      <h2>${t("last7")}</h2>${statTiles(last7Days)}
+      <h2>${t("drivers_tab")}</h2>
+      <div class="tiles">
+        <button class="tile tile-link" data-goto="pending" type="button"><span class="muted small">${t("dstatus_pending")}</span><strong>${d.pending}</strong></button>
+        <div class="tile"><span class="muted small">${t("dstatus_verified")}</span><strong>${d.verified}</strong></div>
+        <div class="tile"><span class="muted small">${t("driversOnline")}</span><strong>${d.online}</strong></div>
+        <div class="tile"><span class="muted small">${t("dstatus_suspended")}</span><strong>${d.suspended}</strong></div>
+        <div class="tile"><span class="muted small">${t("customersN")}</span><strong>${today.customers}</strong></div>
+      </div>`;
+    box.querySelector("[data-goto]").onclick = () => {
+      office.driverFilter = "pending";
+      app.querySelector('[data-otab="drivers"]').click();
+    };
+  });
+}
+
+function filterBar(name, options, current) {
+  return `<div class="filters" role="radiogroup">${options.map(([v, label]) => `<button type="button" class="chip ${v === current ? "chip-on" : ""}" data-${name}="${v}" role="radio" aria-checked="${v === current}">${label}</button>`).join("")}</div>`;
+}
+
+async function renderOfficeDrivers() {
+  const box = $("#office");
+  await guarded(async () => {
+    const q = office.driverFilter ? `?status=${office.driverFilter}` : "";
+    const { drivers } = await api("GET", `/api/admin/drivers${q}`);
+    if (office.tab !== "drivers") return;
+    const chip = { pending: "chip-yellow", verified: "chip-green", suspended: "chip-red" };
+    box.innerHTML = filterBar("dfilter", [["pending", t("dstatus_pending")], ["verified", t("dstatus_verified")], ["suspended", t("dstatus_suspended")], ["", t("all")]], office.driverFilter) +
+      (drivers.length === 0 ? `<p class="muted">${t("noDrivers")}</p>` : `<ul class="history">${drivers.map((d) => `
+        <li>
+          <div class="job-top"><strong>${esc(d.name)}</strong><span class="chip ${chip[d.status]}">${t(`dstatus_${d.status}`)}</span></div>
+          <div class="small">${esc(vehicleName(d.vehicleType))} · ${esc(d.plate)} · <a href="tel:${esc(d.phone)}">${esc(d.phone)}</a></div>
+          <div class="small">${t("cnic")}: <strong>${esc(d.cnic ?? "–")}</strong> · ${t("licenceNo")}: <strong>${esc(d.licenceNo ?? "–")}</strong></div>
+          <div class="muted small">${t("registered")}: ${dateTime(d.registeredAt)} · ${t("trips")}: ${d.trips}${d.rating ? ` · ★ ${d.rating}` : ""}${d.online ? ` · ${t("online")}` : ""}${d.busy ? ` · ${t("busy")}` : ""}</div>
+          ${d.reviewNote && d.status !== "verified" ? `<div class="small">${t("reason")}: ${esc(d.reviewNote)}</div>` : ""}
+          <div class="actions">
+            ${d.status !== "verified" ? `<button class="btn-primary" data-verify="${d.id}" type="button">${t(d.status === "suspended" ? "reinstate" : "verify")}</button>` : ""}
+            ${d.status !== "suspended" ? `<button class="btn-danger" data-suspend="${d.id}" type="button">${t("suspend")}</button>` : ""}
+          </div>
+        </li>`).join("")}</ul>`);
+    for (const b of box.querySelectorAll("[data-dfilter]")) b.onclick = () => { office.driverFilter = b.dataset.dfilter; renderOfficeDrivers(); };
+    for (const b of box.querySelectorAll("[data-verify]")) {
+      b.onclick = () => guarded(async () => {
+        await api("POST", `/api/admin/drivers/${b.dataset.verify}/verify`, {});
+        renderOfficeDrivers();
+      });
+    }
+    for (const b of box.querySelectorAll("[data-suspend]")) {
+      b.onclick = () => {
+        const note = prompt(t("suspendReason"));
+        if (!note) return;
+        guarded(async () => {
+          await api("POST", `/api/admin/drivers/${b.dataset.suspend}/suspend`, { note });
+          renderOfficeDrivers();
+        });
+      };
+    }
+  });
+}
+
+async function renderOfficeBookings() {
+  const box = $("#office");
+  await guarded(async () => {
+    const q = office.bookingFilter ? `?status=${office.bookingFilter}` : "";
+    const { bookings } = await api("GET", `/api/admin/bookings${q}`);
+    if (office.tab !== "bookings") return;
+    box.innerHTML = filterBar("bfilter", [["", t("all")], ...STEPS.map((s) => [s, t(`status_${s}`)]), ["cancelled", t("status_cancelled")]], office.bookingFilter) +
+      (bookings.length === 0 ? `<p class="muted">${t("noBookings")}</p>` : `<ul class="history">${bookings.map((b) => `
+        <li>
+          <div class="job-top"><strong>#${b.id} · ${money(b.fareTotal)}</strong>
+            <span class="chip ${b.status === "delivered" ? "chip-green" : b.status === "cancelled" ? "chip-red" : "chip-yellow"}">${t(`status_${b.status}`)}</span></div>
+          <div class="small">${esc(b.pickup)} → ${esc(b.dropoff)}</div>
+          <div class="muted small">${dateTime(b.createdAt)} · ${esc(vehicleName(b.vehicleType))} · ${t("km", { km: b.distanceKm })} · ${t("customer")}: ${esc(b.customer)}${b.driver ? ` · ${t("driver")}: ${esc(b.driver)}` : ""}${b.rating ? ` · ${"★".repeat(b.rating)}` : ""}</div>
+          ${ACTIVE.includes(b.status) ? `<div class="actions"><button class="btn-danger" data-stop="${b.id}" type="button">${t("stopTrip")}</button></div>` : ""}
+        </li>`).join("")}</ul>`);
+    for (const b of box.querySelectorAll("[data-bfilter]")) b.onclick = () => { office.bookingFilter = b.dataset.bfilter; renderOfficeBookings(); };
+    for (const b of box.querySelectorAll("[data-stop]")) {
+      b.onclick = () => {
+        const reason = prompt(t("cancelReason"));
+        if (!reason) return;
+        guarded(async () => {
+          await api("POST", `/api/admin/bookings/${b.dataset.stop}/cancel`, { reason });
+          renderOfficeBookings();
+        });
+      };
+    }
+  });
 }
 
 // ---------------- start ----------------

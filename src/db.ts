@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import type { BookingStatus, FareQuote, Place, Role, VehicleType } from "./domain/types.ts";
+import type { BookingStatus, DriverStatus, FareQuote, Place, Role, VehicleType } from "./domain/types.ts";
 
 export interface UserRow {
   id: number;
@@ -18,6 +18,12 @@ export interface DriverRow {
   lat: number | null;
   lng: number | null;
   location_updated_at: number | null;
+  cnic: string | null;
+  licence_no: string | null;
+  status: DriverStatus;
+  reviewed_at: number | null;
+  reviewed_by: number | null;
+  review_note: string | null;
 }
 
 export interface BookingRow {
@@ -51,7 +57,7 @@ PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
-  role TEXT NOT NULL CHECK (role IN ('customer','driver')),
+  role TEXT NOT NULL CHECK (role IN ('customer','driver','operator')),
   name TEXT NOT NULL,
   phone TEXT NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
@@ -65,7 +71,13 @@ CREATE TABLE IF NOT EXISTS drivers (
   online INTEGER NOT NULL DEFAULT 0,
   lat REAL,
   lng REAL,
-  location_updated_at INTEGER
+  location_updated_at INTEGER,
+  cnic TEXT,
+  licence_no TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified','suspended')),
+  reviewed_at INTEGER,
+  reviewed_by INTEGER REFERENCES users(id),
+  review_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -113,6 +125,40 @@ export class Store {
   constructor(path = ":memory:") {
     this.db = new DatabaseSync(path);
     this.db.exec(SCHEMA);
+    this.migrate();
+  }
+
+  /**
+   * Bring a version 2.0.0 database up to date: allow the operator role and add driver verification. Drivers who
+   * were already registered stay verified, so an upgrade does not take anyone off the road.
+   */
+  private migrate(): void {
+    const usersSql = (this.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get() as { sql: string }).sql;
+    if (!usersSql.includes("'operator'")) {
+      this.db.exec("PRAGMA foreign_keys = OFF");
+      this.db.exec(`BEGIN;
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY,
+          role TEXT NOT NULL CHECK (role IN ('customer','driver','operator')),
+          name TEXT NOT NULL, phone TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
+        INSERT INTO users_new SELECT id, role, name, phone, password_hash, created_at FROM users;
+        DROP TABLE users;
+        ALTER TABLE users_new RENAME TO users;
+        COMMIT;`);
+      this.db.exec("PRAGMA foreign_keys = ON");
+    }
+    const cols = (this.db.prepare("PRAGMA table_info(drivers)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!cols.includes("status")) {
+      this.db.exec(`BEGIN;
+        ALTER TABLE drivers ADD COLUMN cnic TEXT;
+        ALTER TABLE drivers ADD COLUMN licence_no TEXT;
+        ALTER TABLE drivers ADD COLUMN status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','verified','suspended'));
+        ALTER TABLE drivers ADD COLUMN reviewed_at INTEGER;
+        ALTER TABLE drivers ADD COLUMN reviewed_by INTEGER REFERENCES users(id);
+        ALTER TABLE drivers ADD COLUMN review_note TEXT;
+        UPDATE drivers SET status = 'verified', review_note = 'verified before driver checks were added';
+        COMMIT;`);
+    }
   }
 
   close(): void {
@@ -134,14 +180,19 @@ export class Store {
 
   // ---------- users and sessions ----------
 
-  createUser(u: { role: Role; name: string; phone: string; passwordHash: string }, driver?: { vehicleType: VehicleType; plate: string }): number {
+  createUser(
+    u: { role: Role; name: string; phone: string; passwordHash: string },
+    driver?: { vehicleType: VehicleType; plate: string; cnic?: string; licenceNo?: string },
+  ): number {
     return this.tx(() => {
       const res = this.db
         .prepare("INSERT INTO users (role, name, phone, password_hash, created_at) VALUES (?, ?, ?, ?, ?)")
         .run(u.role, u.name, u.phone, u.passwordHash, Date.now());
       const id = Number(res.lastInsertRowid);
       if (u.role === "driver" && driver) {
-        this.db.prepare("INSERT INTO drivers (user_id, vehicle_type, plate) VALUES (?, ?, ?)").run(id, driver.vehicleType, driver.plate);
+        this.db
+          .prepare("INSERT INTO drivers (user_id, vehicle_type, plate, cnic, licence_no) VALUES (?, ?, ?, ?, ?)")
+          .run(id, driver.vehicleType, driver.plate, driver.cnic ?? null, driver.licenceNo ?? null);
       }
       return id;
     });
@@ -186,6 +237,69 @@ export class Store {
          FROM drivers d`,
       )
       .all() as Array<DriverRow & { busy: number; rating: number | null }>;
+  }
+
+  /** Operator decision on a driver. A suspended driver is taken offline at once. */
+  setDriverStatus(userId: number, status: DriverStatus, operatorId: number, note: string): boolean {
+    const res = this.db
+      .prepare(
+        `UPDATE drivers SET status = ?, reviewed_at = ?, reviewed_by = ?, review_note = ?,
+           online = CASE WHEN ? = 'verified' THEN online ELSE 0 END
+         WHERE user_id = ?`,
+      )
+      .run(status, Date.now(), operatorId, note, status, userId);
+    return Number(res.changes) === 1;
+  }
+
+  /** Drivers with their account details and delivery record, newest first, for the operator. */
+  listDrivers(status?: DriverStatus): Array<DriverRow & { name: string; phone: string; created_at: number; trips: number; rating: number | null; busy: number }> {
+    return this.db
+      .prepare(
+        `SELECT d.*, u.name, u.phone, u.created_at,
+           (SELECT COUNT(*) FROM bookings b WHERE b.driver_id = d.user_id AND b.status = 'delivered') AS trips,
+           (SELECT AVG(rating) FROM bookings b WHERE b.driver_id = d.user_id AND rating IS NOT NULL) AS rating,
+           EXISTS (SELECT 1 FROM bookings b WHERE b.driver_id = d.user_id
+                   AND b.status IN ('accepted','arrived','loading','in_transit')) AS busy
+         FROM drivers d JOIN users u ON u.id = d.user_id
+         WHERE (? IS NULL OR d.status = ?)
+         ORDER BY CASE d.status WHEN 'pending' THEN 0 WHEN 'verified' THEN 1 ELSE 2 END, u.created_at DESC`,
+      )
+      .all(status ?? null, status ?? null) as never;
+  }
+
+  /** Recent bookings across the service, for the operator. */
+  recentBookings(status: BookingStatus | null, limit = 100): Array<BookingRow & { customer_name: string; driver_name: string | null }> {
+    return this.db
+      .prepare(
+        `SELECT b.*, c.name AS customer_name, dr.name AS driver_name
+         FROM bookings b JOIN users c ON c.id = b.customer_id LEFT JOIN users dr ON dr.id = b.driver_id
+         WHERE (? IS NULL OR b.status = ?)
+         ORDER BY b.created_at DESC LIMIT ?`,
+      )
+      .all(status, status, limit) as never;
+  }
+
+  /** Service totals since `since` (ms): bookings by status, delivered fares and driver counts. */
+  overview(since: number): {
+    bookings: Record<string, number>;
+    deliveredFares: number;
+    customers: number;
+    drivers: { pending: number; verified: number; suspended: number; online: number };
+  } {
+    const bookings: Record<string, number> = {};
+    for (const r of this.db.prepare("SELECT status, COUNT(*) AS n FROM bookings WHERE created_at >= ? GROUP BY status").all(since) as Array<{ status: string; n: number }>) {
+      bookings[r.status] = r.n;
+    }
+    const fares = this.db
+      .prepare("SELECT COALESCE(SUM(fare_total), 0) AS s FROM bookings WHERE status = 'delivered' AND updated_at >= ?")
+      .get(since) as { s: number };
+    const customers = this.db.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'customer'").get() as { n: number };
+    const drivers = { pending: 0, verified: 0, suspended: 0, online: 0 };
+    for (const r of this.db.prepare("SELECT status, COUNT(*) AS n, SUM(online) AS o FROM drivers GROUP BY status").all() as Array<{ status: DriverStatus; n: number; o: number }>) {
+      drivers[r.status] = r.n;
+      drivers.online += r.o ?? 0;
+    }
+    return { bookings, deliveredFares: fares.s, customers: customers.n, drivers };
   }
 
   setOnline(userId: number, online: boolean): void {

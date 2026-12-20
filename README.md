@@ -2,7 +2,7 @@
 
 **Book a loader, pickup, Mazda or truck for moving goods, with a fixed fare and live tracking.**
 
-Version `2.0.0` · Node.js 22 · SQLite · installable web app (PWA) · English and Urdu · MIT licence
+Version `2.1.0` · Node.js 22 · SQLite · installable web app (PWA) · English and Urdu · MIT licence
 
 Every day people in Faisalabad move house, shift a shop or send stock across the city. Finding a loader or a Mazda usually means going to a stand, bargaining, and hoping the driver turns up. TransGoods puts that on the phone: the customer sets pickup and drop-off, sees one fixed price for each vehicle, books, and watches the driver come. Drivers see nearby jobs for their vehicle, accept one, and move it step by step until delivery.
 
@@ -24,7 +24,19 @@ Version 1 was my final-year BSCS project in 2019 (Android, Java and Firebase). V
 - Accept a job (only one driver can win it), get directions in Google Maps, and move through the steps.
 - Trips, earnings and average rating.
 
-**Both**
+**TransGoods office (operator)**
+- Checks each new driver's CNIC and driving licence and verifies them; a driver cannot go online or accept a job before that.
+- Suspends a driver with a reason (the driver is taken offline at once and sees the reason) and reinstates them later.
+- Sees today's and the last 7 days' bookings, delivered fares and drivers online, and every booking with its customer, driver and steps.
+- Can cancel any booking before delivery, with a reason, for example when a vehicle breaks down after loading.
+
+![Office overview](docs/screenshots/office-overview.png)
+
+| Drivers waiting for checks | All bookings |
+|---|---|
+| ![Drivers](docs/screenshots/office-drivers.png) | ![Bookings](docs/screenshots/office-bookings.png) |
+
+**All users**
 - English and Urdu (right-to-left), works on Android, iPhone and desktop, can be installed to the home screen and opens offline.
 
 ## Vehicles and fares
@@ -47,11 +59,11 @@ You need Node.js 22.6 or newer. There is nothing to install: the server uses onl
 ```bash
 git clone https://github.com/MHKhan50/Trans-Goods.git
 cd Trans-Goods
-npm run seed     # optional: 1 demo customer and 6 demo drivers around Faisalabad
+npm run seed     # optional: demo office, customer and drivers around Faisalabad
 npm start        # http://localhost:3000
 ```
 
-Demo accounts (after `npm run seed`): customer `0300 0000001`, drivers `0300 0000002` to `0300 0000007`, password `demo-pass`. Open the customer in one browser window and a driver in a private window to see a full trip.
+Demo accounts (after `npm run seed`), all with password `demo-pass`: office `0300 0000000`, customer `0300 0000001`, verified drivers `0300 0000002` to `0300 0000007`, and a new driver `0300 0000008` waiting for verification. Open the customer in one browser window and a driver in a private window to see a full trip.
 
 To try it on a phone on the same Wi-Fi, open `http://<your-computer-ip>:3000`. Browsers share location only on `localhost` or over HTTPS, so for real use deploy behind HTTPS.
 
@@ -64,13 +76,21 @@ docker run -p 3000:3000 -v transgoods-data:/data transgoods
 
 Settings: `PORT` (default 3000) and `DB_PATH` (default `data/transgoods.db`).
 
+Create the office account for a real deployment (operators cannot sign up in the app):
+
+```bash
+OPERATOR_PASSWORD='a-long-password' npm run create-operator -- "TransGoods office" 03001234567
+```
+
+A database from version 2.0.0 is upgraded when the server starts; drivers who were already registered stay verified.
+
 ## Tests
 
 ```bash
 npm test
 ```
 
-18 tests cover the fare rules, booking steps, matching, input checks and the full API: two drivers racing for one job, live events, cancelling, rating and access rules. GitHub Actions runs them on Node 22 and 24.
+23 tests cover the fare rules, booking steps, matching, input checks, the database upgrade and the full API: two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
 
 ## How it is built
 
@@ -83,12 +103,14 @@ src/
   http.ts        JSON, static files and security headers
   server.ts      REST API
   seed.ts        demo data
+  create-operator.ts  creates the office account
 public/          the web app: plain JavaScript modules, Leaflet map, service worker
 test/            node:test unit and API tests
 ```
 
 - **One booking, one driver.** Accepting is a single SQL `UPDATE ... WHERE status = 'requested'`, so if two drivers tap at once only one gets the job.
 - **Steps cannot be skipped.** The server only allows the next step, by the right person ([`src/domain/booking.ts`](src/domain/booking.ts)).
+- **Only checked drivers work.** A driver is `pending` until the office verifies their CNIC and licence; the server refuses going online and accepting jobs until then, and a suspension takes effect at once.
 - **The price is the server's.** The app never sends a fare; the server calculates and stores it.
 - **Privacy.** Customers see only rounded positions of drivers who are not theirs; phone numbers are shown only during an active trip; passwords use scrypt and only hashes of session tokens are stored.
 - **Maps.** OpenStreetMap tiles through Leaflet and place search through Nominatim, both free; if the map cannot load, the app still works with place search.
@@ -99,7 +121,7 @@ More detail: [`docs/API.md`](docs/API.md).
 
 - Payment is cash to the driver; there is no in-app payment.
 - Fares use a straight-line distance with a detour factor, not a road route.
-- Driver documents (licence, CNIC) are not verified in the app; an operator should check them before a driver goes live.
+- The office checks a driver's CNIC and licence by hand (for example against the cards); the app does not connect to NADRA or the licensing authority.
 - Place search uses the public Nominatim service, which allows light use only; a busy deployment should use its own geocoder.
 
 ## Author
