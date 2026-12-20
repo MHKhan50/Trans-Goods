@@ -137,8 +137,12 @@ More detail: [`docs/API.md`](docs/API.md).
 - The office checks a driver's CNIC and licence by hand (for example against the cards); the app does not connect to NADRA or the licensing authority.
 - Place search uses the public Nominatim service, which allows light use only; a busy deployment should use its own geocoder.
 
-## Author
+## Licence
 
-Muzammal Hussain · [ORCID 0009-0001-2570-5686](https://orcid.org/0009-0001-2570-5686)
+MIT. See [`LICENSE`](LICENSE).
 
-Licence: MIT. See [`LICENSE`](LICENSE).
+## Authors
+
+**Muzammal Hussain**
+
+Software engineer, data scientist and AI researcher based in Glasgow, United Kingdom (ORCID: [0009-0001-2570-5686](https://orcid.org/0009-0001-2570-5686)).
