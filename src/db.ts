@@ -80,6 +80,19 @@ CREATE TABLE IF NOT EXISTS drivers (
   review_note TEXT
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  endpoint TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS otp_codes (
   phone TEXT NOT NULL,
   purpose TEXT NOT NULL CHECK (purpose IN ('register','reset')),
@@ -191,6 +204,34 @@ export class Store {
   /** Write a consistent copy of the whole database to `file` while the app keeps running. */
   backupTo(file: string): void {
     this.db.prepare("VACUUM INTO ?").run(file);
+  }
+
+  // ---------- settings and push subscriptions ----------
+
+  setting(key: string): string | undefined {
+    return (this.db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string } | undefined)?.value;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").run(key, value);
+  }
+
+  savePushSubscription(userId: number, s: { endpoint: string; p256dh: string; auth: string }): void {
+    this.db
+      .prepare("INSERT OR REPLACE INTO push_subscriptions (endpoint, user_id, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?)")
+      .run(s.endpoint, userId, s.p256dh, s.auth, Date.now());
+  }
+
+  pushSubscriptions(userIds: number[]): Array<{ endpoint: string; user_id: number; p256dh: string; auth: string }> {
+    if (userIds.length === 0) return [];
+    return this.db
+      .prepare(`SELECT endpoint, user_id, p256dh, auth FROM push_subscriptions WHERE user_id IN (${userIds.map(() => "?").join(",")})`)
+      .all(...userIds) as never;
+  }
+
+  deletePushSubscription(endpoint: string, userId?: number): void {
+    if (userId === undefined) this.db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?").run(endpoint);
+    else this.db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?").run(endpoint, userId);
   }
 
   // ---------- one-time codes ----------

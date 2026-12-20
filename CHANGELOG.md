@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (planned as 3.0.0)
+
+- Phone notifications through Web Push, with no paid service: drivers get new jobs for their vehicle, customers get driver on the way, arrived, on the way and delivered, and both are told about cancellations. Messages are encrypted for each browser (RFC 8291) and signed with VAPID (RFC 8292); only browser push services are accepted as endpoints, and dropped subscriptions are removed.
+- 27 automated tests (was 26).
+
 ## 2.2.0 (December 2026)
 
 Ready to run for real users.

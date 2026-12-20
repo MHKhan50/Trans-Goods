@@ -12,6 +12,7 @@ import { isValidPoint } from "./domain/geo.ts";
 import { cleanText, normalizeCnic, normalizeLicence, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword } from "./domain/validation.ts";
 import type { BookingStatus, DriverStatus, Role } from "./domain/types.ts";
 import { smsFromEnv, type SmsSender } from "./sms.ts";
+import { generateVapidKeys, WebPush, type PushMessage } from "./push.ts";
 import { randomInt, timingSafeEqual } from "node:crypto";
 
 export const VERSION = "2.2.0";
@@ -22,6 +23,8 @@ export interface AppOptions {
   publicDir?: string;
   /** Where one-time codes are sent. Defaults to SMS_PROVIDER from the environment. */
   sms?: SmsSender;
+  /** Web Push sender. Defaults to VAPID keys from the environment or, failing that, keys kept in the database. */
+  push?: WebPush;
 }
 
 const OTP_MINUTES = 10;
@@ -37,6 +40,18 @@ export interface App {
 type Ctx = { req: IncomingMessage; res: ServerResponse; url: URL; params: string[] };
 type Handler = (ctx: Ctx) => Promise<void> | void;
 
+/** VAPID keys come from VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY, or are made once and kept in the database. */
+function defaultPush(store: Store): WebPush {
+  let keys = process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY
+    ? { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY }
+    : store.setting("vapid") ? JSON.parse(store.setting("vapid")!) : undefined;
+  if (!keys) {
+    keys = generateVapidKeys();
+    store.setSetting("vapid", JSON.stringify(keys));
+  }
+  return new WebPush(keys, { subject: process.env.VAPID_SUBJECT });
+}
+
 export function createApp(opts: AppOptions = {}): App {
   const store = new Store(opts.dbPath ?? ":memory:");
   const hub = new EventHub();
@@ -45,6 +60,7 @@ export function createApp(opts: AppOptions = {}): App {
   const sms = opts.sms ?? smsFromEnv();
   const otpPhoneLimiter = new RateLimiter(5, 60 * 60_000); // codes per number per hour
   const otpIpLimiter = new RateLimiter(20, 60 * 60_000); // codes per address per hour
+  const push = opts.push ?? defaultPush(store);
 
   // ---------- helpers ----------
 
@@ -181,6 +197,15 @@ export function createApp(opts: AppOptions = {}): App {
     return store.allDrivers().filter((d) => d.online === 1 && d.vehicle_type === vehicleType).map((d) => d.user_id);
   }
 
+  /** Phone notifications; never block or fail the request that caused them. */
+  function notify(userIds: number[], msg: PushMessage): void {
+    for (const sub of store.pushSubscriptions(userIds)) {
+      push.send(sub, msg).then((r) => r === "gone" && store.deletePushSubscription(sub.endpoint), () => {});
+    }
+  }
+
+  const route_ = (b: BookingRow) => `${b.pickup_address.split(",")[0]} → ${b.dropoff_address.split(",")[0]}`;
+
   function pushBooking(b: BookingRow): void {
     const fresh = store.booking(b.id)!;
     const customer = store.userById(fresh.customer_id)!;
@@ -188,6 +213,20 @@ export function createApp(opts: AppOptions = {}): App {
     if (fresh.driver_id) {
       const driver = store.userById(fresh.driver_id)!;
       hub.send(fresh.driver_id, "booking", bookingFor(fresh, driver));
+    }
+    const driverName = fresh.driver_id ? store.userById(fresh.driver_id)?.name : undefined;
+    const forCustomer: Partial<Record<string, string>> = {
+      accepted: `${driverName ?? "Your driver"} is on the way.`,
+      arrived: `${driverName ?? "Your driver"} has arrived at the pickup.`,
+      in_transit: "Your goods are on the way.",
+      delivered: "Delivered. Please pay the driver and rate the trip.",
+    };
+    const tag = `booking-${fresh.id}`;
+    if (forCustomer[fresh.status]) notify([fresh.customer_id], { title: "TransGoods", body: forCustomer[fresh.status]!, tag });
+    if (fresh.status === "cancelled") {
+      const body = `Booking cancelled: ${route_(fresh)}`;
+      if (fresh.cancelled_by !== "customer") notify([fresh.customer_id], { title: "TransGoods", body, tag });
+      if (fresh.driver_id && fresh.cancelled_by !== "driver") notify([fresh.driver_id], { title: "TransGoods", body, tag });
     }
   }
 
@@ -373,6 +412,11 @@ export function createApp(opts: AppOptions = {}): App {
     });
     const b = store.booking(id)!;
     hub.sendMany(onlineDriversFor(b.vehicle_type), "requests_changed", { reason: "new" });
+    notify(onlineDriversFor(b.vehicle_type), {
+      title: "New job",
+      body: `${VEHICLES[b.vehicle_type].name} · Rs ${b.fare_total.toLocaleString("en-PK")} · ${route_(b)}`,
+      tag: "new-jobs",
+    });
     sendJson(ctx.res, 201, { booking: bookingFor(b, user) });
   });
 
@@ -557,6 +601,29 @@ export function createApp(opts: AppOptions = {}): App {
     pushBooking(fresh);
     if (b.status === "requested") hub.sendMany(onlineDriversFor(b.vehicle_type), "requests_changed", { reason: "cancelled" });
     sendJson(ctx.res, 200, { booking: operatorBooking(fresh) });
+  });
+
+  // ---------- phone notifications ----------
+
+  route("GET", "/api/push/key", ({ res }) => sendJson(res, 200, { publicKey: push.publicKey }));
+
+  route("POST", "/api/push/subscribe", async (ctx) => {
+    const user = auth(ctx);
+    const body = await readJson(ctx.req);
+    const keys = (body.keys ?? {}) as Record<string, unknown>;
+    const endpoint = typeof body.endpoint === "string" ? body.endpoint : "";
+    const b64 = (v: unknown, len: number) => typeof v === "string" && /^[A-Za-z0-9_-]+=*$/.test(v) && Buffer.from(v, "base64url").length === len;
+    if (endpoint.length > 1000 || !push.accepts(endpoint)) throw new HttpError(400, "unsupported push service");
+    if (!b64(keys.p256dh, 65) || !b64(keys.auth, 16)) throw new HttpError(400, "invalid push keys");
+    store.savePushSubscription(user.id, { endpoint, p256dh: keys.p256dh as string, auth: keys.auth as string });
+    sendJson(ctx.res, 201, { subscribed: true });
+  });
+
+  route("POST", "/api/push/unsubscribe", async (ctx) => {
+    const user = auth(ctx);
+    const body = await readJson(ctx.req);
+    if (typeof body.endpoint === "string") store.deletePushSubscription(body.endpoint, user.id);
+    sendJson(ctx.res, 200, { subscribed: false });
   });
 
   route("GET", "/api/events", (ctx) => {

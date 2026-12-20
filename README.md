@@ -37,6 +37,7 @@ Version 1 was my final-year BSCS project in 2019 (Android, Java and Firebase). V
 | ![Drivers](docs/screenshots/office-drivers.png) | ![Bookings](docs/screenshots/office-bookings.png) |
 
 **All users**
+- Phone notifications even when the app is closed: drivers hear about new jobs for their vehicle, customers about their driver arriving and delivery (Web Push; on iPhone the app must be added to the home screen first).
 - Sign-up with a 6-digit SMS code, so nobody can register someone else's number; forgotten passwords are reset the same way.
 - English and Urdu (right-to-left), works on Android, iPhone and desktop, can be installed to the home screen and opens offline.
 
@@ -82,7 +83,7 @@ docker compose exec -e OPERATOR_PASSWORD='a-long-password' app npm run create-op
 - **SMS codes:** with `SMS_PROVIDER=webhook` the server POSTs `{"to": "+923001234567", "text": "..."}` to `SMS_WEBHOOK_URL`, so any Pakistani SMS gateway can be connected with a small adapter. Without it, codes are only printed in the server log (fine for testing, not for real users).
 - **Backups:** a copy of the database is written to `/data/backups` at start and every 24 hours, keeping the newest 14 (`BACKUP_KEEP`). `npm run backup` makes one by hand.
 
-Settings: `PORT` (default 3000), `DB_PATH` (default `data/transgoods.db`), `SMS_PROVIDER`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_TOKEN`, `BACKUP_DIR` and `BACKUP_KEEP`.
+Settings: `PORT` (default 3000), `DB_PATH` (default `data/transgoods.db`), `SMS_PROVIDER`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_TOKEN`, `BACKUP_DIR`, `BACKUP_KEEP`, and `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` for phone notifications (if not set, a key pair is made once and kept in the database).
 
 Create the office account for a real deployment (operators cannot sign up in the app):
 
@@ -98,7 +99,7 @@ A database from version 2.0.0 is upgraded when the server starts; drivers who we
 npm test
 ```
 
-26 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
+27 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, encrypted phone notifications, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
 
 ## How it is built
 
@@ -114,6 +115,7 @@ src/
   create-operator.ts  creates the office account
   sms.ts         SMS providers for one-time codes (console, webhook)
   backup.ts      daily database backups
+  push.ts        Web Push with VAPID and encrypted messages (RFC 8291), using only node:crypto
 public/          the web app: plain JavaScript modules, Leaflet map, service worker
 test/            node:test unit and API tests
 ```

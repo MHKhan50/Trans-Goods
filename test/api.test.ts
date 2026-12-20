@@ -327,3 +327,48 @@ test("a code stops working after five wrong tries", async () => {
   for (let i = 0; i < 5; i++) assert.equal((await call("POST", "/api/auth/register", { ...body, code: wrong })).status, 400);
   assert.equal((await call("POST", "/api/auth/register", { ...body, code })).status, 429);
 });
+
+test("phone notifications are encrypted for the browser and dead subscriptions are dropped", async () => {
+  const { createECDH, hkdfSync, createDecipheriv, randomBytes } = await import("node:crypto");
+  const { WebPush, generateVapidKeys } = await import("../src/push.ts");
+  // a fake browser: its key pair and auth secret, and a fake push service that keeps what it receives
+  const ua = createECDH("prime256v1");
+  const uaPublic = ua.generateKeys();
+  const authSecret = randomBytes(16);
+  const received: Array<{ url: string; headers: Record<string, string>; body: Buffer }> = [];
+  let answer = 201;
+  const fakeFetch = (async (url: string, init: any) => {
+    received.push({ url, headers: init.headers, body: Buffer.from(init.body) });
+    return new Response(null, { status: answer });
+  }) as typeof fetch;
+  const push = new WebPush(generateVapidKeys(), { fetch: fakeFetch, allowAnyHost: true });
+  const sub = { endpoint: "https://push.example/abc", p256dh: uaPublic.toString("base64url"), auth: authSecret.toString("base64url") };
+
+  assert.equal(await push.send(sub, { title: "New job", body: "Mazda · Rs 3,300" }), "ok");
+  const { headers, body } = received[0];
+  assert.match(headers.Authorization, /^vapid t=[\w-]+\.[\w-]+\.[\w-]+, k=/);
+  assert.equal(headers["Content-Encoding"], "aes128gcm");
+  // decrypt as the browser would (RFC 8291)
+  const salt = body.subarray(0, 16);
+  const asPublic = body.subarray(21, 21 + body[20]);
+  const shared = ua.computeSecret(asPublic);
+  const ikm = Buffer.from(hkdfSync("sha256", shared, authSecret, Buffer.concat([Buffer.from("WebPush: info\0"), uaPublic, asPublic]), 32));
+  const cek = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: aes128gcm\0"), 16));
+  const nonce = Buffer.from(hkdfSync("sha256", ikm, salt, Buffer.from("Content-Encoding: nonce\0"), 12));
+  const data = body.subarray(21 + body[20]);
+  const d = createDecipheriv("aes-128-gcm", cek, nonce);
+  d.setAuthTag(data.subarray(data.length - 16));
+  const plain = Buffer.concat([d.update(data.subarray(0, data.length - 16)), d.final()]);
+  assert.equal(plain[plain.length - 1], 2);
+  assert.deepEqual(JSON.parse(plain.subarray(0, -1).toString()), { title: "New job", body: "Mazda · Rs 3,300" });
+
+  answer = 410;
+  assert.equal(await push.send(sub, { title: "x", body: "y" }), "gone");
+  // the real server refuses endpoints that are not browser push services
+  const customer = await register("customer", "03006660001");
+  const bad = await call("POST", "/api/push/subscribe", { endpoint: "https://evil.example/x", keys: { p256dh: sub.p256dh, auth: sub.auth } }, customer);
+  assert.equal(bad.status, 400);
+  const ok = await call("POST", "/api/push/subscribe", { endpoint: "https://fcm.googleapis.com/fcm/send/abc", keys: { p256dh: sub.p256dh, auth: sub.auth } }, customer);
+  assert.equal(ok.status, 201);
+  assert.match((await call("GET", "/api/push/key")).json.publicKey, /^[\w-]{87}$/);
+});

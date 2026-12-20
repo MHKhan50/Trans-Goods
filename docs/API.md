@@ -26,6 +26,9 @@ All endpoints are JSON. Signed-in calls send `Authorization: Bearer <token>`.
 | POST | `/api/bookings/:id/accept` | verified driver | Accept; only the first driver succeeds |
 | POST | `/api/bookings/:id/status` | assigned driver | `{status}`: arrived → loading → in_transit → delivered |
 | GET | `/api/events?token=` | signed in | Server-Sent Events: `booking`, `driver_location`, `requests_changed`, and `account` for drivers when the office changes their status |
+| GET | `/api/push/key` | anyone | Public VAPID key for `pushManager.subscribe` |
+| POST | `/api/push/subscribe` | signed in | The browser's `PushSubscription` JSON; only browser push services are accepted |
+| POST | `/api/push/unsubscribe` | signed in | `{endpoint}` |
 | GET | `/api/admin/overview` | operator | Bookings by status, delivered fares, customers and drivers, for today and the last 7 days |
 | GET | `/api/admin/drivers?status=` | operator | Drivers with phone, CNIC, licence, trips and rating; pending first |
 | POST | `/api/admin/drivers/:id/verify` | operator | Verify a pending driver or reinstate a suspended one; `{note?}` |

@@ -42,6 +42,7 @@ const STRINGS = {
     cancelReason: "Reason for cancelling this booking", stopTrip: "Cancel booking", busy: "On a trip",
     noDrivers: "No drivers here", noBookings: "No bookings here", registered: "Registered",
     smsCode: "Code from SMS", sendCode: "Send code", sendAgain: "Send again", codeSent: "Code sent by SMS",
+    alertsDriver: "Alert me about new jobs", alertsCustomer: "Alert me about this booking", alertsOn: "Alerts are on", alertsBlocked: "Notifications are blocked in your browser settings",
     forgot: "Forgot password?", resetTitle: "Reset password", newPassword: "New password (8+ characters)", resetPassword: "Save new password",
   },
   ur: {
@@ -86,6 +87,7 @@ const STRINGS = {
     cancelReason: "بکنگ منسوخ کرنے کی وجہ", stopTrip: "بکنگ منسوخ کریں", busy: "سفر پر",
     noDrivers: "کوئی ڈرائیور نہیں", noBookings: "کوئی بکنگ نہیں", registered: "رجسٹریشن",
     smsCode: "ایس ایم ایس کوڈ", sendCode: "کوڈ بھیجیں", sendAgain: "دوبارہ بھیجیں", codeSent: "کوڈ ایس ایم ایس پر بھیج دیا گیا",
+    alertsDriver: "نئے کام کی اطلاع دیں", alertsCustomer: "اس بکنگ کی اطلاع دیں", alertsOn: "اطلاعات آن ہیں", alertsBlocked: "براؤزر کی سیٹنگ میں اطلاعات بند ہیں",
     forgot: "پاس ورڈ بھول گئے؟", resetTitle: "نیا پاس ورڈ", newPassword: "نیا پاس ورڈ (کم از کم 8 حروف)", resetPassword: "نیا پاس ورڈ محفوظ کریں",
   },
 };

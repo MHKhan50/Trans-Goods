@@ -156,3 +156,4 @@ input, select { display: block; width: 100%; margin-top: .3rem; padding: .7rem .
 
 .otp-row { display: grid; grid-template-columns: 1fr auto; gap: .5rem; align-items: end; }
 .otp-row .btn-secondary { width: auto; white-space: nowrap; }
+.alerts { margin: .25rem 0; }

@@ -27,6 +27,7 @@ const state = {
   lastSent: 0,
   myLocation: null,
   closeEvents: () => {},
+  alertsOn: false,
   timers: [],
 };
 
@@ -209,6 +210,7 @@ async function renderShell() {
       renderPanel();
     },
   });
+  await checkAlerts();
   if (isDriver) startDriver();
   else startCustomer();
 }
@@ -469,6 +471,7 @@ function renderCustomerBooking(panel) {
       <h2>${t("yourBooking")} #${b.id}</h2>
       ${timeline(b)}
       ${b.status === "requested" ? `<p class="muted pulse">${t("findingDriver")}</p>` : ""}
+      ${!["delivered", "cancelled"].includes(b.status) ? alertsButton() : ""}
       ${d ? `<div class="person">
         <div><strong>${esc(d.name)}</strong> · ${esc(d.plate)}<br>
           <span class="muted small">${esc(vehicleName(d.vehicleType))}${d.rating ? ` · ★ ${d.rating}` : ""} · ${t("trips")}: ${d.trips}</span></div>
@@ -495,6 +498,7 @@ function renderCustomerBooking(panel) {
     loadNearby();
   };
   bindRating(b);
+  bindAlerts();
 }
 
 function ratingBlock(b) {
@@ -607,6 +611,7 @@ function renderDriverMain() {
         <div><span class="muted small">${t("rating")}</span><strong>${stats.rating ? `★ ${Math.round(stats.rating * 10) / 10}` : "–"}</strong></div>
       </div>
     </div>
+    ${d.online ? alertsButton() : ""}
     ${d.online ? `<p class="small ${state.geoOk ? "muted" : "warn"}">${state.geoOk ? t("locationOn") : `${t("locationOff")}. ${t("chooseOnMap")}.`}</p>` : ""}`;
   if (state.booking) {
     panel.innerHTML = header + driverJob(state.booking);
@@ -636,6 +641,7 @@ function renderDriverMain() {
       }).finally(() => (b.disabled = false));
     }
   }
+  bindAlerts();
   $("#online").onclick = () => guarded(async () => {
     const next = !state.user.driver.online;
     state.user = (await api("POST", "/api/driver/online", { online: next })).user;
@@ -718,6 +724,39 @@ async function renderHistory() {
       renderPanel();
     };
   }
+}
+
+// ---------------- phone notifications ----------------
+
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+async function checkAlerts() {
+  if (!pushSupported()) return;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    state.alertsOn = Boolean(await reg.pushManager.getSubscription()) && Notification.permission === "granted";
+  } catch { state.alertsOn = false; }
+}
+
+function alertsButton() {
+  if (!pushSupported() || state.alertsOn || Notification.permission === "denied") return "";
+  return `<button class="btn-secondary alerts" id="alerts" type="button">🔔 ${t(state.user.role === "driver" ? "alertsDriver" : "alertsCustomer")}</button>`;
+}
+
+function bindAlerts() {
+  const btn = $("#alerts");
+  if (!btn) return;
+  btn.onclick = () => guarded(async () => {
+    if ((await Notification.requestPermission()) !== "granted") return toast(t("alertsBlocked"));
+    const reg = await navigator.serviceWorker.ready;
+    const { publicKey } = await api("GET", "/api/push/key");
+    const sub = (await reg.pushManager.getSubscription()) ??
+      (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: Uint8Array.from(atob(publicKey.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)) }));
+    await api("POST", "/api/push/subscribe", sub.toJSON());
+    state.alertsOn = true;
+    btn.remove();
+    toast(t("alertsOn"));
+  });
 }
 
 // ---------------- operator (TransGoods office) ----------------
