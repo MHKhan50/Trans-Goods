@@ -126,6 +126,6 @@ More detail: [`docs/API.md`](docs/API.md).
 
 ## Author
 
-Muzammal Hussain · [ORCID 0009-0001-2570-5686](https://orcid.org/0009-0001-2570-5686) · [Masmatix Innovations](https://masmatixinnovations.co.uk)
+Muzammal Hussain · [ORCID 0009-0001-2570-5686](https://orcid.org/0009-0001-2570-5686)
 
 Licence: MIT. See [`LICENSE`](LICENSE).
