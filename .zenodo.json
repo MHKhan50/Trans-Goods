@@ -1,0 +1,11 @@
+{
+  "title": "TransGoods: goods-transport booking app with fixed fares, live tracking and driver checks",
+  "upload_type": "software",
+  "description": "<p>TransGoods is an installable web app (PWA) for booking a loader rickshaw, pickup, Mazda or truck to move goods in Pakistani cities, in English and Urdu. The customer sees one fixed fare per vehicle, calculated on the server, books, and follows the driver live on the map. Drivers see nearby jobs for their vehicle type and move a booking step by step until delivery. The TransGoods office verifies each driver's CNIC and driving licence before the driver can work, can suspend drivers, and sees all bookings and daily totals.</p><p>Built with Node.js 22 and SQLite (node:sqlite) with no third-party packages, Server-Sent Events for live updates, scrypt password hashing and automated tests.</p>",
+  "creators": [
+    { "name": "Hussain, Muzammal", "affiliation": "Independent researcher, Glasgow, United Kingdom", "orcid": "0009-0001-2570-5686" }
+  ],
+  "license": "MIT",
+  "keywords": ["logistics", "goods transport", "ride booking", "progressive web app", "Pakistan", "Urdu", "Node.js", "SQLite", "real-time tracking"],
+  "language": "eng"
+}

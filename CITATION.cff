@@ -1,0 +1,14 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "TransGoods: goods-transport booking app with fixed fares, live tracking and driver checks"
+type: software
+authors:
+  - family-names: Hussain
+    given-names: Muzammal
+    affiliation: "Independent researcher, Glasgow, United Kingdom"
+    orcid: "https://orcid.org/0009-0001-2570-5686"
+version: 2.1.0
+date-released: 2026-12-20
+license: MIT
+repository-code: "https://github.com/MHKhan50/Trans-Goods"
+keywords: [logistics, goods transport, progressive web app, Pakistan, Urdu, Node.js, SQLite]
