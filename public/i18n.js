@@ -41,6 +41,8 @@ const STRINGS = {
     verify: "Verify", suspend: "Suspend", reinstate: "Reinstate", suspendReason: "Reason for suspension",
     cancelReason: "Reason for cancelling this booking", stopTrip: "Cancel booking", busy: "On a trip",
     noDrivers: "No drivers here", noBookings: "No bookings here", registered: "Registered",
+    smsCode: "Code from SMS", sendCode: "Send code", sendAgain: "Send again", codeSent: "Code sent by SMS",
+    forgot: "Forgot password?", resetTitle: "Reset password", newPassword: "New password (8+ characters)", resetPassword: "Save new password",
   },
   ur: {
     tagline: "فرنیچر، دکان کا سامان یا پورا گھر — طے شدہ کرایہ، لائیو ٹریکنگ۔",
@@ -83,6 +85,8 @@ const STRINGS = {
     verify: "تصدیق کریں", suspend: "معطل کریں", reinstate: "بحال کریں", suspendReason: "معطلی کی وجہ",
     cancelReason: "بکنگ منسوخ کرنے کی وجہ", stopTrip: "بکنگ منسوخ کریں", busy: "سفر پر",
     noDrivers: "کوئی ڈرائیور نہیں", noBookings: "کوئی بکنگ نہیں", registered: "رجسٹریشن",
+    smsCode: "ایس ایم ایس کوڈ", sendCode: "کوڈ بھیجیں", sendAgain: "دوبارہ بھیجیں", codeSent: "کوڈ ایس ایم ایس پر بھیج دیا گیا",
+    forgot: "پاس ورڈ بھول گئے؟", resetTitle: "نیا پاس ورڈ", newPassword: "نیا پاس ورڈ (کم از کم 8 حروف)", resetPassword: "نیا پاس ورڈ محفوظ کریں",
   },
 };
 

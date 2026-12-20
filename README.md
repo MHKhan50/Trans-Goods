@@ -2,7 +2,7 @@
 
 **Book a loader, pickup, Mazda or truck for moving goods, with a fixed fare and live tracking.**
 
-Version `2.1.0` · Node.js 22 · SQLite · installable web app (PWA) · English and Urdu · MIT licence
+Version `2.2.0` · Node.js 22 · SQLite · installable web app (PWA) · English and Urdu · MIT licence
 
 Every day people in Faisalabad move house, shift a shop or send stock across the city. Finding a loader or a Mazda usually means going to a stand, bargaining, and hoping the driver turns up. TransGoods puts that on the phone: the customer sets pickup and drop-off, sees one fixed price for each vehicle, books, and watches the driver come. Drivers see nearby jobs for their vehicle, accept one, and move it step by step until delivery.
 
@@ -37,6 +37,7 @@ Version 1 was my final-year BSCS project in 2019 (Android, Java and Firebase). V
 | ![Drivers](docs/screenshots/office-drivers.png) | ![Bookings](docs/screenshots/office-bookings.png) |
 
 **All users**
+- Sign-up with a 6-digit SMS code, so nobody can register someone else's number; forgotten passwords are reset the same way.
 - English and Urdu (right-to-left), works on Android, iPhone and desktop, can be installed to the home screen and opens offline.
 
 ## Vehicles and fares
@@ -67,14 +68,21 @@ Demo accounts (after `npm run seed`), all with password `demo-pass`: office `030
 
 To try it on a phone on the same Wi-Fi, open `http://<your-computer-ip>:3000`. Browsers share location only on `localhost` or over HTTPS, so for real use deploy behind HTTPS.
 
-With Docker:
+## Put it online
+
+On any Linux server with Docker (a small VPS is enough) and a domain pointing at it:
 
 ```bash
-docker build -t transgoods .
-docker run -p 3000:3000 -v transgoods-data:/data transgoods
+cp .env.example .env        # fill in DOMAIN and the SMS gateway
+docker compose up -d        # app + Caddy, which gets the HTTPS certificate by itself
+docker compose exec -e OPERATOR_PASSWORD='a-long-password' app npm run create-operator -- "TransGoods office" 03001234567
 ```
 
-Settings: `PORT` (default 3000) and `DB_PATH` (default `data/transgoods.db`).
+- **HTTPS** is needed because phones share location only over HTTPS; Caddy handles the certificate.
+- **SMS codes:** with `SMS_PROVIDER=webhook` the server POSTs `{"to": "+923001234567", "text": "..."}` to `SMS_WEBHOOK_URL`, so any Pakistani SMS gateway can be connected with a small adapter. Without it, codes are only printed in the server log (fine for testing, not for real users).
+- **Backups:** a copy of the database is written to `/data/backups` at start and every 24 hours, keeping the newest 14 (`BACKUP_KEEP`). `npm run backup` makes one by hand.
+
+Settings: `PORT` (default 3000), `DB_PATH` (default `data/transgoods.db`), `SMS_PROVIDER`, `SMS_WEBHOOK_URL`, `SMS_WEBHOOK_TOKEN`, `BACKUP_DIR` and `BACKUP_KEEP`.
 
 Create the office account for a real deployment (operators cannot sign up in the app):
 
@@ -90,7 +98,7 @@ A database from version 2.0.0 is upgraded when the server starts; drivers who we
 npm test
 ```
 
-23 tests cover the fare rules, booking steps, matching, input checks, the database upgrade and the full API: two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
+26 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
 
 ## How it is built
 
@@ -104,6 +112,8 @@ src/
   server.ts      REST API
   seed.ts        demo data
   create-operator.ts  creates the office account
+  sms.ts         SMS providers for one-time codes (console, webhook)
+  backup.ts      daily database backups
 public/          the web app: plain JavaScript modules, Leaflet map, service worker
 test/            node:test unit and API tests
 ```
@@ -112,6 +122,7 @@ test/            node:test unit and API tests
 - **Steps cannot be skipped.** The server only allows the next step, by the right person ([`src/domain/booking.ts`](src/domain/booking.ts)).
 - **Only checked drivers work.** A driver is `pending` until the office verifies their CNIC and licence; the server refuses going online and accepting jobs until then, and a suspension takes effect at once.
 - **The price is the server's.** The app never sends a fare; the server calculates and stores it.
+- **Real phone numbers.** Sign-up and password reset need a one-time SMS code; codes are stored only as hashes, expire in 10 minutes and lock after 5 wrong tries.
 - **Privacy.** Customers see only rounded positions of drivers who are not theirs; phone numbers are shown only during an active trip; passwords use scrypt and only hashes of session tokens are stored.
 - **Maps.** OpenStreetMap tiles through Leaflet and place search through Nominatim, both free; if the map cannot load, the app still works with place search.
 

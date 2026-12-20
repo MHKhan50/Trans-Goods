@@ -86,7 +86,7 @@ function showAuth(mode = "login") {
   const vehicles = state.config?.vehicles ?? [];
   app.innerHTML = `
     <section class="card auth">
-      <h1>${t(mode === "login" ? "signIn" : "createAccount")}</h1>
+      <h1>${t(mode === "login" ? "signIn" : mode === "reset" ? "resetTitle" : "createAccount")}</h1>
       <p class="muted">${t("tagline")}</p>
       <form id="auth-form" novalidate>
         ${mode === "register" ? `
@@ -97,7 +97,12 @@ function showAuth(mode = "login") {
           </fieldset>
           <label>${t("name")}<input name="name" autocomplete="name" required minlength="2" maxlength="60"></label>` : ""}
         <label>${t("phone")}<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="0300 1234567" required></label>
-        <label>${t("password")}<input name="password" type="password" autocomplete="${mode === "login" ? "current-password" : "new-password"}" required minlength="8"></label>
+        ${mode !== "login" ? `
+          <div class="otp-row">
+            <label>${t("smsCode")}<input name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="123456"></label>
+            <button class="btn-secondary" id="send-code" type="button">${t("sendCode")}</button>
+          </div>` : ""}
+        <label>${t(mode === "reset" ? "newPassword" : "password")}<input name="password" type="password" autocomplete="${mode === "login" ? "current-password" : "new-password"}" required minlength="8"></label>
         ${mode === "register" ? `
           <div id="driver-fields" hidden>
             <label>${t("vehicleType")}
@@ -108,13 +113,38 @@ function showAuth(mode = "login") {
             <label>${t("licenceNo")}<input name="licenceNo" autocapitalize="characters" maxlength="25"></label>
             <p class="muted small">${t("papersNote")}</p>
           </div>` : ""}
-        <button class="btn-primary" type="submit">${t(mode === "login" ? "signIn" : "createAccount")}</button>
+        <button class="btn-primary" type="submit">${t(mode === "login" ? "signIn" : mode === "reset" ? "resetPassword" : "createAccount")}</button>
       </form>
+      ${mode === "login" ? `<p class="switch"><button class="btn-link" id="forgot" type="button">${t("forgot")}</button></p>` : ""}
       <p class="switch">${t(mode === "login" ? "noAccount" : "haveAccount")}
         <button class="btn-link" id="auth-switch" type="button">${t(mode === "login" ? "createAccount" : "signIn")}</button></p>
     </section>`;
   $("#auth-switch").onclick = () => showAuth(mode === "login" ? "register" : "login");
+  if ($("#forgot")) $("#forgot").onclick = () => showAuth("reset");
   const form = $("#auth-form");
+  const sendBtn = $("#send-code");
+  if (sendBtn) {
+    sendBtn.onclick = () => guarded(async () => {
+      sendBtn.disabled = true;
+      try {
+        await api("POST", "/api/auth/otp", { phone: form.phone.value, purpose: mode === "reset" ? "reset" : "register" });
+      } catch (err) {
+        sendBtn.disabled = false;
+        throw err;
+      }
+      toast(t("codeSent"));
+      form.code.focus();
+      let left = 60;
+      const timer = setInterval(() => {
+        left -= 1;
+        sendBtn.textContent = left > 0 ? `${t("sendAgain")} (${left})` : t("sendAgain");
+        if (left <= 0) {
+          clearInterval(timer);
+          sendBtn.disabled = false;
+        }
+      }, 1000);
+    });
+  }
   form.addEventListener("change", () => {
     const df = $("#driver-fields");
     if (df) df.hidden = form.role.value !== "driver";
@@ -123,7 +153,8 @@ function showAuth(mode = "login") {
     e.preventDefault();
     const data = Object.fromEntries(new FormData(form));
     guarded(async () => {
-      const res = await api("POST", mode === "login" ? "/api/auth/login" : "/api/auth/register", data);
+      const path = { login: "/api/auth/login", register: "/api/auth/register", reset: "/api/auth/reset" }[mode];
+      const res = await api("POST", path, data);
       setToken(res.token);
       state.user = res.user;
       start();

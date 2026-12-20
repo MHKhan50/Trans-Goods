@@ -6,8 +6,10 @@ All endpoints are JSON. Signed-in calls send `Authorization: Bearer <token>`.
 |---|---|---|---|
 | GET | `/api/health` | anyone | Server status and version |
 | GET | `/api/config` | anyone | Vehicle types, tariffs, helper fee |
-| POST | `/api/auth/register` | anyone | `{role, name, phone, password}`; drivers also send `vehicleType, plate, cnic, licenceNo` → `{token, user}`. New drivers start as `pending` |
+| POST | `/api/auth/otp` | anyone | `{phone, purpose: "register" or "reset"}`: sends a 6-digit code by SMS (valid 10 minutes, one a minute, 5 an hour per number, 5 wrong tries) |
+| POST | `/api/auth/register` | anyone | `{role, name, phone, password, code}`; drivers also send `vehicleType, plate, cnic, licenceNo` → `{token, user}`. New drivers start as `pending` |
 | POST | `/api/auth/login` | anyone | `{phone, password}` → `{token, user}` (10 tries per 15 minutes) |
+| POST | `/api/auth/reset` | anyone | `{phone, code, password}`: sets a new password, signs out every other session → `{token, user}` |
 | POST | `/api/auth/logout` | signed in | Ends the session |
 | GET | `/api/me` | signed in | Profile; drivers also get `status` (pending, verified, suspended), trips, earnings and rating |
 | POST | `/api/quote` | signed in | `{pickup, dropoff, helpers, scheduledAt?}` → fares for all vehicles |

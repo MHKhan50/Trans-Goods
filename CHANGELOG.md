@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.2.0 (December 2026)
+
+Ready to run for real users.
+
+- Sign-up needs a 6-digit SMS code, so a number can only be registered by its owner.
+- "Forgot password?": reset with an SMS code; the old sessions are signed out.
+- Codes are stored as hashes, expire after 10 minutes, can be sent once a minute and 5 times an hour, and lock after 5 wrong tries.
+- SMS providers: `console` for development and `webhook` for any SMS gateway.
+- Production setup with Docker Compose and Caddy (automatic HTTPS), `.env.example` and a health check.
+- Daily database backups, keeping the newest 14, and `npm run backup`.
+- 26 automated tests (was 23).
+
 ## 2.1.0 (December 2026)
 
 Driver checks and an office dashboard.

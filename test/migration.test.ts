@@ -30,3 +30,19 @@ test("a version 2.0.0 database is upgraded and its drivers stay on the road", ()
   new Store(path).close(); // opening again changes nothing
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("backups are full copies and only the newest are kept", async () => {
+  const { backupNow } = await import("../src/backup.ts");
+  const { readdirSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "tg-bk-"));
+  const store = new Store(":memory:");
+  store.createUser({ role: "customer", name: "Backup Check", phone: "+923001234000", passwordHash: "x" });
+  for (let i = 0; i < 3; i++) backupNow(store, dir, 2);
+  const files = readdirSync(dir);
+  assert.equal(files.length, 2);
+  const copy = new Store(join(dir, files.sort()[1]));
+  assert.equal(copy.userByPhone("+923001234000")?.name, "Backup Check");
+  copy.close();
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});

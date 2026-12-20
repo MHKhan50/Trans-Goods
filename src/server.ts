@@ -11,14 +11,21 @@ import { nearbyDrivers, requestsForDriver } from "./domain/matching.ts";
 import { isValidPoint } from "./domain/geo.ts";
 import { cleanText, normalizeCnic, normalizeLicence, normalizePkMobile, normalizePlate, parsePlace, parseSchedule, validatePassword } from "./domain/validation.ts";
 import type { BookingStatus, DriverStatus, Role } from "./domain/types.ts";
+import { smsFromEnv, type SmsSender } from "./sms.ts";
+import { randomInt, timingSafeEqual } from "node:crypto";
 
-export const VERSION = "2.1.0";
+export const VERSION = "2.2.0";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export interface AppOptions {
   dbPath?: string;
   publicDir?: string;
+  /** Where one-time codes are sent. Defaults to SMS_PROVIDER from the environment. */
+  sms?: SmsSender;
 }
+
+const OTP_MINUTES = 10;
+const OTP_MAX_TRIES = 5;
 
 export interface App {
   server: Server;
@@ -35,6 +42,9 @@ export function createApp(opts: AppOptions = {}): App {
   const hub = new EventHub();
   const publicDir = opts.publicDir ?? join(ROOT, "public");
   const loginLimiter = new RateLimiter(10, 15 * 60_000);
+  const sms = opts.sms ?? smsFromEnv();
+  const otpPhoneLimiter = new RateLimiter(5, 60 * 60_000); // codes per number per hour
+  const otpIpLimiter = new RateLimiter(20, 60 * 60_000); // codes per address per hour
 
   // ---------- helpers ----------
 
@@ -50,6 +60,19 @@ export function createApp(opts: AppOptions = {}): App {
     if (!user) throw new HttpError(401, "please sign in");
     if (role && user.role !== role) throw new HttpError(403, `only a ${role} can do this`);
     return user;
+  }
+
+  /** Check a one-time code; it can be used once and only for a few tries. */
+  function checkOtp(phone: string, purpose: "register" | "reset", code: unknown): void {
+    const row = store.otp(phone, purpose);
+    if (!row || row.expires_at < Date.now()) throw new HttpError(400, "the code has expired, please ask for a new one");
+    if (row.attempts >= OTP_MAX_TRIES) throw new HttpError(429, "too many wrong codes, please ask for a new one");
+    const given = hashToken(typeof code === "string" ? code.trim() : "");
+    if (!timingSafeEqual(Buffer.from(given), Buffer.from(row.code_hash))) {
+      store.otpFailed(phone, purpose);
+      throw new HttpError(400, "wrong code");
+    }
+    store.deleteOtp(phone, purpose);
   }
 
   function issueSession(userId: number): string {
@@ -186,6 +209,47 @@ export function createApp(opts: AppOptions = {}): App {
     sendJson(res, 200, { version: VERSION, currency: "PKR", vehicles: VEHICLE_TYPES.map((t) => VEHICLES[t]), helperFee: HELPER_FEE, maxHelpers: MAX_HELPERS }),
   );
 
+  // A 6-digit code by SMS proves the number belongs to the person signing up or resetting a password.
+  route("POST", "/api/auth/otp", async ({ req, res }) => {
+    const body = await readJson(req);
+    const phone = normalizePkMobile(body.phone);
+    if (!phone) throw new HttpError(400, "enter a Pakistani mobile number, e.g. 0300 1234567");
+    const purpose = body.purpose === "reset" ? "reset" : "register";
+    const user = store.userByPhone(phone);
+    if (purpose === "register" && user) throw new HttpError(409, "this mobile number is already registered");
+    const last = store.otp(phone, purpose);
+    if (last && Date.now() - last.created_at < 60_000) throw new HttpError(429, "please wait a minute before asking for another code");
+    if (!otpIpLimiter.allow(req.socket.remoteAddress ?? "") || !otpPhoneLimiter.allow(phone)) {
+      throw new HttpError(429, "too many codes asked for, please try again later");
+    }
+    // For a reset of an unknown number say nothing different, so numbers cannot be probed.
+    if (purpose === "register" || user) {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, "0");
+      store.saveOtp(phone, purpose, hashToken(code), Date.now() + OTP_MINUTES * 60_000);
+      try {
+        await sms.send(phone, `TransGoods code: ${code}. It expires in ${OTP_MINUTES} minutes. Do not share it.`);
+      } catch (err) {
+        store.deleteOtp(phone, purpose);
+        console.error(err);
+        throw new HttpError(503, "the code could not be sent, please try again");
+      }
+    }
+    sendJson(res, 200, { sent: true, expiresInMinutes: OTP_MINUTES });
+  });
+
+  route("POST", "/api/auth/reset", async ({ req, res }) => {
+    const body = await readJson(req);
+    const phone = normalizePkMobile(body.phone);
+    if (!phone) throw new HttpError(400, "enter a Pakistani mobile number, e.g. 0300 1234567");
+    const pwError = validatePassword(body.password);
+    if (pwError) throw new HttpError(400, pwError);
+    const user = store.userByPhone(phone);
+    if (!user) throw new HttpError(400, "the code has expired, please ask for a new one");
+    checkOtp(phone, "reset", body.code);
+    store.setPassword(user.id, hashPassword(body.password as string));
+    sendJson(res, 200, { token: issueSession(user.id), user: publicUser(store.userById(user.id)!) });
+  });
+
   route("POST", "/api/auth/register", async ({ req, res }) => {
     const body = await readJson(req);
     const role = body.role;
@@ -208,6 +272,7 @@ export function createApp(opts: AppOptions = {}): App {
       driver = { vehicleType: body.vehicleType, plate, cnic, licenceNo };
     }
     if (store.userByPhone(phone)) throw new HttpError(409, "this mobile number is already registered");
+    checkOtp(phone, "register", body.code);
     const id = store.createUser({ role, name, phone, passwordHash: hashPassword(body.password as string) }, driver);
     sendJson(res, 201, { token: issueSession(id), user: publicUser(store.userById(id)!) });
   });
@@ -550,7 +615,14 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (dbPath !== ":memory:") mkdirSync(dirname(dbPath), { recursive: true });
   const app = createApp({ dbPath });
   app.server.listen(port, () => console.log(`TransGoods ${VERSION} running on http://localhost:${port}`));
-  const stop = () => app.close().then(() => process.exit(0));
+  if (process.env.NODE_ENV === "production" && (process.env.SMS_PROVIDER ?? "console") === "console") {
+    console.warn("Warning: SMS_PROVIDER is not set, so sign-up codes are only printed in this log. Set SMS_PROVIDER=webhook for real use.");
+  }
+  const stopBackups = process.env.BACKUP_DIR ? (await import("./backup.ts")).scheduleBackups(app.store, process.env.BACKUP_DIR) : () => {};
+  const stop = () => {
+    stopBackups();
+    app.close().then(() => process.exit(0));
+  };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 }

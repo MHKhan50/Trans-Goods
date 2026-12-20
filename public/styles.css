@@ -153,3 +153,6 @@ input, select { display: block; width: 100%; margin-top: .3rem; padding: .7rem .
 .filters .chip-on { background: var(--blue); border-color: var(--blue); color: #fff; }
 .actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .actions button { width: auto; }
+
+.otp-row { display: grid; grid-template-columns: 1fr auto; gap: .5rem; align-items: end; }
+.otp-row .btn-secondary { width: auto; white-space: nowrap; }

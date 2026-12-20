@@ -2,12 +2,16 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
 import { createApp, type App } from "../src/server.ts";
+import { MemorySms } from "../src/sms.ts";
+
+const sms = new MemorySms();
+const intl = (p: string) => "+92" + p.replace(/\D/g, "").slice(1);
 
 let app: App;
 let base: string;
 
 before(async () => {
-  app = createApp({ dbPath: ":memory:" });
+  app = createApp({ dbPath: ":memory:", sms });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 });
@@ -34,7 +38,9 @@ const DRIVER_PAPERS = { cnic: "33100-1234567-1", licenceNo: "FSD-2020-1234" };
 /** Register an account. Drivers are verified straight away unless `pending` is set, as the office would do. */
 async function register(role: "customer" | "driver", phone: string, extra: Record<string, unknown> = {}, pending = false) {
   const body = { role, name: `${role} ${phone.slice(-3)}`, phone, password: "secret-pass", ...(role === "driver" ? DRIVER_PAPERS : {}), ...extra };
-  const r = await call("POST", "/api/auth/register", body);
+  const sent = await call("POST", "/api/auth/otp", { phone, purpose: "register" });
+  assert.equal(sent.status, 200, JSON.stringify(sent.json));
+  const r = await call("POST", "/api/auth/register", { ...body, code: sms.lastCode(intl(phone)) });
   assert.equal(r.status, 201, JSON.stringify(r.json));
   if (role === "driver" && !pending) app.store.setDriverStatus(r.json.user.id, "verified", r.json.user.id, "test");
   return r.json.token as string;
@@ -282,4 +288,42 @@ test("the office sees totals and bookings and can stop a trip that is already lo
   assert.ok(ov.json.today.bookings.cancelled >= 1);
   assert.ok(ov.json.today.drivers.verified >= 1);
   assert.equal((await call("GET", "/api/admin/overview", undefined, customer)).status, 403);
+});
+
+test("sign-up needs the SMS code, and a forgotten password is reset with one", async () => {
+  const phone = "03009990001";
+  const body = { role: "customer", name: "Otp User", phone, password: "secret-pass" };
+  assert.equal((await call("POST", "/api/auth/register", body)).status, 400); // no code asked for
+  assert.equal((await call("POST", "/api/auth/otp", { phone })).status, 200);
+  assert.equal((await call("POST", "/api/auth/otp", { phone })).status, 429); // one code a minute
+  const code = sms.lastCode(intl(phone))!;
+  assert.match(code, /^\d{6}$/);
+  const wrong = code === "000000" ? "111111" : "000000";
+  assert.equal((await call("POST", "/api/auth/register", { ...body, code: wrong })).status, 400);
+  const ok = await call("POST", "/api/auth/register", { ...body, code });
+  assert.equal(ok.status, 201);
+  assert.equal((await call("POST", "/api/auth/register", { ...body, phone: "03009990002", code })).status, 400); // codes are per number
+  assert.equal((await call("POST", "/api/auth/otp", { phone })).status, 409); // already registered
+
+  // reset: the old session ends, the new password works
+  const before = sms.sent.length;
+  assert.equal((await call("POST", "/api/auth/otp", { phone: "03009990003", purpose: "reset" })).status, 200);
+  assert.equal(sms.sent.length, before); // unknown number: same answer, no SMS
+  assert.equal((await call("POST", "/api/auth/otp", { phone, purpose: "reset" })).status, 200);
+  const resetCode = sms.lastCode(intl(phone))!;
+  const reset = await call("POST", "/api/auth/reset", { phone, code: resetCode, password: "new-secret-pass" });
+  assert.equal(reset.status, 200);
+  assert.equal((await call("GET", "/api/me", undefined, ok.json.token)).status, 401);
+  assert.equal((await call("POST", "/api/auth/reset", { phone, code: resetCode, password: "another-pass" })).status, 400); // used once
+  assert.equal((await call("POST", "/api/auth/login", { phone, password: "new-secret-pass" })).status, 200);
+});
+
+test("a code stops working after five wrong tries", async () => {
+  const phone = "03009990004";
+  await call("POST", "/api/auth/otp", { phone });
+  const code = sms.lastCode(intl(phone))!;
+  const wrong = code === "000000" ? "111111" : "000000";
+  const body = { role: "customer", name: "Guess", phone, password: "secret-pass" };
+  for (let i = 0; i < 5; i++) assert.equal((await call("POST", "/api/auth/register", { ...body, code: wrong })).status, 400);
+  assert.equal((await call("POST", "/api/auth/register", { ...body, code })).status, 429);
 });

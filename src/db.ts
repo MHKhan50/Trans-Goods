@@ -80,6 +80,16 @@ CREATE TABLE IF NOT EXISTS drivers (
   review_note TEXT
 );
 
+CREATE TABLE IF NOT EXISTS otp_codes (
+  phone TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('register','reset')),
+  code_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (phone, purpose)
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -176,6 +186,39 @@ export class Store {
       this.db.exec("ROLLBACK");
       throw err;
     }
+  }
+
+  /** Write a consistent copy of the whole database to `file` while the app keeps running. */
+  backupTo(file: string): void {
+    this.db.prepare("VACUUM INTO ?").run(file);
+  }
+
+  // ---------- one-time codes ----------
+
+  saveOtp(phone: string, purpose: "register" | "reset", codeHash: string, expiresAt: number): void {
+    this.db.prepare("DELETE FROM otp_codes WHERE expires_at < ?").run(Date.now());
+    this.db
+      .prepare("INSERT OR REPLACE INTO otp_codes (phone, purpose, code_hash, expires_at, attempts, created_at) VALUES (?, ?, ?, ?, 0, ?)")
+      .run(phone, purpose, codeHash, expiresAt, Date.now());
+  }
+
+  otp(phone: string, purpose: "register" | "reset"): { code_hash: string; expires_at: number; attempts: number; created_at: number } | undefined {
+    return this.db.prepare("SELECT * FROM otp_codes WHERE phone = ? AND purpose = ?").get(phone, purpose) as never;
+  }
+
+  otpFailed(phone: string, purpose: "register" | "reset"): void {
+    this.db.prepare("UPDATE otp_codes SET attempts = attempts + 1 WHERE phone = ? AND purpose = ?").run(phone, purpose);
+  }
+
+  deleteOtp(phone: string, purpose: "register" | "reset"): void {
+    this.db.prepare("DELETE FROM otp_codes WHERE phone = ? AND purpose = ?").run(phone, purpose);
+  }
+
+  setPassword(userId: number, passwordHash: string): void {
+    this.tx(() => {
+      this.db.prepare("UPDATE users SET password_hash = ? WHERE id = ?").run(passwordHash, userId);
+      this.db.prepare("DELETE FROM sessions WHERE user_id = ?").run(userId); // sign out everywhere
+    });
   }
 
   // ---------- users and sessions ----------

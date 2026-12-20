@@ -1,5 +1,5 @@
 // Offline support: the app shell is cached; API calls always go to the network.
-const CACHE = "transgoods-v2.1.0";
+const CACHE = "transgoods-v2.2.0";
 const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/api.js", "/i18n.js", "/map.js", "/icons/icon.svg", "/manifest.webmanifest"];
 
 self.addEventListener("install", (e) => {
