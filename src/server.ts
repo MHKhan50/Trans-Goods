@@ -13,6 +13,7 @@ import { cleanText, normalizeCnic, normalizeLicence, normalizePkMobile, normaliz
 import type { BookingStatus, DriverStatus, Role } from "./domain/types.ts";
 import { smsFromEnv, type SmsSender } from "./sms.ts";
 import { generateVapidKeys, WebPush, type PushMessage } from "./push.ts";
+import { routerFromEnv, type Router } from "./routing.ts";
 import { randomInt, timingSafeEqual } from "node:crypto";
 
 export const VERSION = "2.3.0";
@@ -30,6 +31,8 @@ export interface AppOptions {
    * last entry of X-Forwarded-For, which the proxy writes. Defaults to TRUST_PROXY=1 in the environment.
    */
   trustProxy?: boolean;
+  /** Road routing for fares. Defaults to OSRM at OSRM_URL; without it fares use the straight-line estimate. */
+  router?: Router;
 }
 
 export const SESSION_COOKIE = "tg_session";
@@ -69,6 +72,7 @@ export function createApp(opts: AppOptions = {}): App {
   const otpIpLimiter = new RateLimiter(20, 60 * 60_000); // codes per address per hour
   const push = opts.push ?? defaultPush(store);
   const trustProxy = opts.trustProxy ?? process.env.TRUST_PROXY === "1";
+  const router = opts.router ?? routerFromEnv();
 
   /** The real client address: the socket peer, or the address our own proxy saw. */
   function clientIp(req: IncomingMessage): string {
@@ -395,11 +399,14 @@ export function createApp(opts: AppOptions = {}): App {
     const sched = parseSchedule(body.scheduledAt);
     if (!sched.ok) throw new HttpError(400, sched.error);
     const when = new Date(sched.at ?? Date.now());
+    const road = await router.route(body.pickup as never, body.dropoff as never);
+    let quotes;
     try {
-      sendJson(ctx.res, 200, { quotes: VEHICLE_TYPES.map((t) => quoteFare(t, body.pickup as never, body.dropoff as never, helpers, when)) });
+      quotes = VEHICLE_TYPES.map((t) => quoteFare(t, body.pickup as never, body.dropoff as never, helpers, when, road));
     } catch (err) {
       throw new HttpError(400, (err as Error).message);
     }
+    sendJson(ctx.res, 200, { quotes, route: road ? { source: "road", geometry: road.geometry } : { source: "estimate", geometry: [] } });
   });
 
   route("GET", "/api/drivers/nearby", (ctx) => {
@@ -442,9 +449,10 @@ export function createApp(opts: AppOptions = {}): App {
     const helpers = body.helpers === undefined ? 0 : Number(body.helpers);
     const sched = parseSchedule(body.scheduledAt);
     if (!sched.ok) throw new HttpError(400, sched.error);
+    const road = await router.route(pickup, dropoff);
     let fare;
     try {
-      fare = quoteFare(body.vehicleType, pickup, dropoff, helpers, new Date(sched.at ?? Date.now()));
+      fare = quoteFare(body.vehicleType, pickup, dropoff, helpers, new Date(sched.at ?? Date.now()), road);
     } catch (err) {
       throw new HttpError(400, (err as Error).message);
     }

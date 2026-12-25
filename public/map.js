@@ -58,9 +58,13 @@ export async function createMap(el, { onTap } = {}) {
       others.clearLayers();
       for (const p of points) L.marker([p.lat, p.lng], { icon: pin(color, label), opacity: 0.8 }).addTo(others);
     },
-    line(a, b) {
+    /** The road route when `path` ([lat, lng] pairs) is given, otherwise a dashed straight line. */
+    line(a, b, path) {
       route?.remove();
-      route = a && b ? L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#1F4E9C", weight: 3, dashArray: "6 6" }).addTo(map) : null;
+      if (!a || !b) return void (route = null);
+      route = path?.length
+        ? L.polyline(path, { color: "#1F4E9C", weight: 4 }).addTo(map)
+        : L.polyline([[a.lat, a.lng], [b.lat, b.lng]], { color: "#1F4E9C", weight: 3, dashArray: "6 6" }).addTo(map);
     },
     fit(points) {
       const pts = points.filter(Boolean).map((p) => [p.lat, p.lng]);

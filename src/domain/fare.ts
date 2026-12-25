@@ -45,13 +45,14 @@ export function quoteFare(
   dropoff: Point,
   helpers = 0,
   when: Date = new Date(),
+  road?: { distanceKm: number; durationMin: number } | null,
 ): FareQuote {
   const spec = VEHICLES[vehicle];
   if (!spec) throw new Error(`unknown vehicle type: ${vehicle}`);
   if (!Number.isInteger(helpers) || helpers < 0 || helpers > MAX_HELPERS) {
     throw new Error(`helpers must be an integer from 0 to ${MAX_HELPERS}`);
   }
-  const distanceKm = roadDistanceKm(pickup, dropoff);
+  const distanceKm = road ? road.distanceKm : roadDistanceKm(pickup, dropoff);
   const distanceFare = Math.round(distanceKm * spec.perKm);
   const helperFare = helpers * HELPER_FEE;
   const subtotal = Math.max(spec.minimumFare, spec.baseFare + distanceFare) + helperFare;
@@ -59,7 +60,8 @@ export function quoteFare(
   return {
     vehicle,
     distanceKm,
-    durationMin: etaMinutes(distanceKm),
+    distanceSource: road ? "road" : "estimate",
+    durationMin: road ? road.durationMin : etaMinutes(distanceKm),
     baseFare: spec.baseFare,
     distanceFare,
     helperFare,

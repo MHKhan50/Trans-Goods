@@ -52,7 +52,7 @@ Tariffs live in [`src/domain/fare.ts`](src/domain/fare.ts) and can be changed fo
 | Mazda (Shehzore) | 3,000 kg | Rs 1,500 | Rs 120 | Rs 2,500 |
 | Truck | 8,000 kg | Rs 3,000 | Rs 180 | Rs 5,000 |
 
-Each loading helper adds Rs 500. Distance is the straight-line distance times 1.3, a usual detour factor for city roads, so no paid routing service is needed. The total is rounded up to the next Rs 10.
+Each loading helper adds Rs 500. Distance is measured along the roads with OSRM on OpenStreetMap data when `OSRM_URL` is set ([deploy/OSRM.md](deploy/OSRM.md)), and the map shows the route; otherwise, or if the routing server does not answer, it is the straight-line distance times 1.3, a usual detour factor for city roads, and the app says "estimated". No paid service is needed either way. The total is rounded up to the next Rs 10.
 
 ## Run it
 
@@ -96,11 +96,11 @@ A database from version 2.0.0 is upgraded when the server starts; drivers who we
 ## Tests
 
 ```bash
-npm test                                        # 32 server tests, no install needed
+npm test                                        # 36 server tests, no install needed
 npm install && CHROME_PATH=/path/to/chrome npm run e2e   # browser test
 ```
 
-32 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, encrypted phone notifications, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard, access rules, the session cookie, cross-site request refusal and client addresses behind the proxy. A browser test (Playwright with Chrome) signs a customer up with an SMS code, books a pickup, and follows the driver's accept, arrival, loading, trip and delivery live on the page. GitHub Actions runs the server tests on Node 22 and 24 and the browser test on Node 24.
+36 tests cover the fare rules, road routing with OSRM (including timeouts and fallback), booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, encrypted phone notifications, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard, access rules, the session cookie, cross-site request refusal and client addresses behind the proxy. A browser test (Playwright with Chrome) signs a customer up with an SMS code, books a pickup on a road route, and follows the driver's accept, arrival, loading, trip and delivery live on the page. GitHub Actions runs the server tests on Node 22 and 24 and the browser test on Node 24.
 
 ## How it is built
 
@@ -137,7 +137,7 @@ More detail: [`docs/API.md`](docs/API.md).
 ## Limits
 
 - Payment is cash to the driver; there is no in-app payment.
-- Fares use a straight-line distance with a detour factor, not a road route.
+- Road distances need an OSRM server with the Pakistan map (free, self-hosted); without one, fares use the straight-line estimate. Traffic is not taken into account.
 - The office checks a driver's CNIC and licence by hand (for example against the cards); the app does not connect to NADRA or the licensing authority.
 - Place search uses the public Nominatim service, which allows light use only; a busy deployment should use its own geocoder.
 - One server process: rate limits and the live event stream are kept in memory, so the app runs as a single instance (enough for a city-sized service; more instances would need a shared store such as Redis).

@@ -7,6 +7,12 @@ import type { AddressInfo } from "node:net";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { createApp, type App } from "../src/server.ts";
 import { MemorySms } from "../src/sms.ts";
+import { OsrmRouter } from "../src/routing.ts";
+
+/** In-process stand-in for an OSRM server: 9.4 km by road. */
+const fakeOsrm: typeof fetch = async () =>
+  new Response(JSON.stringify({ code: "Ok", routes: [{ distance: 9420, duration: 1080,
+    geometry: { coordinates: [[73.0791, 31.4187], [73.1, 31.43], [73.135, 31.4504]] } }] }), { headers: { "Content-Type": "application/json" } });
 
 const sms = new MemorySms();
 let app: App;
@@ -29,7 +35,7 @@ async function api(method: string, path: string, body?: unknown, token?: string)
 }
 
 before(async () => {
-  app = createApp({ dbPath: ":memory:", sms });
+  app = createApp({ dbPath: ":memory:", sms, router: new OsrmRouter("http://osrm.test", 1000, fakeOsrm) });
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, args: ["--no-sandbox"] });
@@ -95,6 +101,8 @@ test("customer books in the browser and follows the whole trip live", async () =
   // choose places and a vehicle, then book
   await pick(page, "pickup", "Clock", "Clock Tower");
   await pick(page, "dropoff", "Jinnah", "Jinnah Colony");
+  await page.locator("#book-form", { hasText: "9.4 km (by road)" }).waitFor();
+  assert.equal(await page.locator("path.leaflet-interactive:not([stroke-dasharray])").count(), 1, "the road route is drawn");
   await page.click('button.vehicle[data-vehicle="pickup"]');
   await page.click('#book-form button[type="submit"]');
   await page.locator(".timeline li.current", { hasText: "Requested" }).waitFor();

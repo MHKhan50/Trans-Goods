@@ -282,7 +282,10 @@ async function loadQuotes() {
   if (!pickup || !dropoff) return;
   await guarded(async () => {
     const body = { pickup, dropoff, helpers, scheduledAt: when === "later" && scheduledAt ? new Date(scheduledAt).toISOString() : null };
-    state.quotes = (await api("POST", "/api/quote", body)).quotes;
+    const res = await api("POST", "/api/quote", body);
+    state.quotes = res.quotes;
+    // draw the road route when the server measured one; otherwise keep the dashed straight line
+    if (res.route?.geometry?.length) state.map?.line(pickup, dropoff, res.route.geometry);
     renderPanel();
   });
 }
@@ -341,7 +344,7 @@ function renderCustomerMain() {
           </button>`;
         }).join("")}
       </div>
-      <p class="muted small">${t("km", { km: state.quotes[0].distanceKm })} · ${t("minutes", { min: state.quotes[0].durationMin })}
+      <p class="muted small">${t("km", { km: state.quotes[0].distanceKm })} (${t(state.quotes[0].distanceSource === "road" ? "byRoad" : "estimated")}) · ${t("minutes", { min: state.quotes[0].durationMin })}
         ${state.quotes[0].nightSurcharge ? ` · ${t("night")}` : ""}</p>
       <p class="muted small">${t("fixedFare")}</p>` : `<p class="muted">${t("getQuotes")}</p>`}
       <button class="btn-primary" type="submit" ${quote ? "" : "disabled"}>${quote ? t("book", { fare: money(quote.total) }) : t("chooseVehicle")}</button>

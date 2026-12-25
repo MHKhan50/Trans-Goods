@@ -32,6 +32,15 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
 
+  # Optional road routing (deploy/OSRM.md): docker compose --profile routing up -d
+  osrm:
+    image: ghcr.io/project-osrm/osrm-backend
+    profiles: [routing]
+    restart: unless-stopped
+    command: osrm-routed --algorithm mld /data/pakistan-latest.osrm
+    volumes:
+      - ./osrm:/data:ro
+
 volumes:
   transgoods-data:
   caddy-data:

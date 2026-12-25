@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased (2.4.0)
+
+Fares by road.
+
+- Fares use the distance along the roads from OSRM (Open Source Routing Machine) on OpenStreetMap data when `OSRM_URL` is set; travel time is OSRM's car time times 1.3 for loaded vehicles.
+- The quote shows the road route on the map and says "by road" or "estimated" next to the distance.
+- Quote and booking share a 30-minute route cache, so the booked fare is the quoted fare.
+- If OSRM is slow (2.5 s), has no route or is down, the fare falls back to the straight-line estimate; bookings never fail because of routing.
+- `deploy/OSRM.md` and an optional `osrm` service in `compose.yaml` (profile `routing`) to run OSRM with the Pakistan map.
+- 36 server tests (was 32); the browser test now checks the road route and its distance on the page.
+
 ## 2.3.0 (December 2026)
 
 Phone notifications and a security review.

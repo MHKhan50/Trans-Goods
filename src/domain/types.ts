@@ -36,6 +36,8 @@ export interface VehicleSpec {
 export interface FareQuote {
   vehicle: VehicleType;
   distanceKm: number;
+  /** "road": measured along the road network; "estimate": straight line times the city detour factor. */
+  distanceSource: "road" | "estimate";
   durationMin: number;
   baseFare: number;
   distanceFare: number;
