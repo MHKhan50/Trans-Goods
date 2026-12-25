@@ -1,4 +1,4 @@
-import { api, ApiError, connectEvents, hasToken, searchPlaces, setToken } from "./api.js";
+import { api, ApiError, connectEvents, searchPlaces } from "./api.js";
 import { dateTime, getLang, money, setLang, t } from "./i18n.js";
 import { createMap, directionsUrl } from "./map.js";
 
@@ -156,7 +156,6 @@ function showAuth(mode = "login") {
     guarded(async () => {
       const path = { login: "/api/auth/login", register: "/api/auth/register", reset: "/api/auth/reset" }[mode];
       const res = await api("POST", path, data);
-      setToken(res.token);
       state.user = res.user;
       start();
     });
@@ -904,7 +903,6 @@ async function start() {
     app.innerHTML = `<p class="card">${esc(errorText(err))}</p>`;
     return;
   }
-  if (!hasToken()) return showAuth();
   try {
     state.user ??= (await api("GET", "/api/me")).user;
   } catch {
@@ -922,7 +920,7 @@ $("#lang-toggle").onclick = () => {
 
 $("#logout").onclick = async () => {
   try { await api("POST", "/api/auth/logout"); } catch { /* sign out locally anyway */ }
-  setToken(null);
+  state.user = null;
   state.booking = null;
   showAuth();
 };

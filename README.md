@@ -56,7 +56,7 @@ Each loading helper adds Rs 500. Distance is the straight-line distance times 1.
 
 ## Run it
 
-You need Node.js 22.6 or newer. There is nothing to install: the server uses only Node's built-in modules.
+You need Node.js 22.18 or newer (Node 24 LTS in the Docker image). There is nothing to install to run it: the server uses only Node's built-in modules, including `node:sqlite`, which Node still marks as experimental; all database access is in one file (`src/db.ts`), so it can be swapped for another SQLite driver.
 
 ```bash
 git clone https://github.com/MHKhan50/Trans-Goods.git
@@ -96,10 +96,11 @@ A database from version 2.0.0 is upgraded when the server starts; drivers who we
 ## Tests
 
 ```bash
-npm test
+npm test                                        # 32 server tests, no install needed
+npm install && CHROME_PATH=/path/to/chrome npm run e2e   # browser test
 ```
 
-27 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, encrypted phone notifications, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard and access rules. GitHub Actions runs them on Node 22 and 24.
+32 tests cover the fare rules, booking steps, matching, input checks, the database upgrade, backups and the full API: SMS codes and password reset, encrypted phone notifications, two drivers racing for one job, live events, cancelling, rating, driver verification, the office dashboard, access rules, the session cookie, cross-site request refusal and client addresses behind the proxy. A browser test (Playwright with Chrome) signs a customer up with an SMS code, books a pickup, and follows the driver's accept, arrival, loading, trip and delivery live on the page. GitHub Actions runs the server tests on Node 22 and 24 and the browser test on Node 24.
 
 ## How it is built
 
@@ -125,6 +126,9 @@ test/            node:test unit and API tests
 - **Only checked drivers work.** A driver is `pending` until the office verifies their CNIC and licence; the server refuses going online and accepting jobs until then, and a suspension takes effect at once.
 - **The price is the server's.** The app never sends a fare; the server calculates and stores it.
 - **Real phone numbers.** Sign-up and password reset need a one-time SMS code; codes are stored only as hashes, expire in 10 minutes and lock after 5 wrong tries.
+- **Sessions.** The browser keeps the session in an `HttpOnly`, `SameSite=Strict` cookie (`Secure` in production), so page scripts cannot read it; a change sent with the cookie from another site is refused. API clients can use a bearer token instead.
+- **Client addresses.** Behind Caddy (`TRUST_PROXY=1` in `compose.yaml`) the limits on codes and logins count each client from `X-Forwarded-For`, not the proxy; without a trusted proxy that header is ignored.
+- **No third-party scripts.** Leaflet 1.9.4 is served from the app itself (`public/vendor`, BSD-2-Clause), so the Content Security Policy allows scripts and styles only from the app's own origin.
 - **Privacy.** Customers see only rounded positions of drivers who are not theirs; phone numbers are shown only during an active trip; passwords use scrypt and only hashes of session tokens are stored.
 - **Maps.** OpenStreetMap tiles through Leaflet and place search through Nominatim, both free; if the map cannot load, the app still works with place search.
 
@@ -136,6 +140,7 @@ More detail: [`docs/API.md`](docs/API.md).
 - Fares use a straight-line distance with a detour factor, not a road route.
 - The office checks a driver's CNIC and licence by hand (for example against the cards); the app does not connect to NADRA or the licensing authority.
 - Place search uses the public Nominatim service, which allows light use only; a busy deployment should use its own geocoder.
+- One server process: rate limits and the live event stream are kept in memory, so the app runs as a single instance (enough for a city-sized service; more instances would need a shared store such as Redis).
 
 ## Licence
 

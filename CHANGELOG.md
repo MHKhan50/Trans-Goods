@@ -1,9 +1,16 @@
 # Changelog
 
-## Unreleased (planned as 3.0.0)
+## 2.3.0 (December 2026)
+
+Phone notifications and a security review.
 
 - Phone notifications through Web Push, with no paid service: drivers get new jobs for their vehicle, customers get driver on the way, arrived, on the way and delivered, and both are told about cancellations. Messages are encrypted for each browser (RFC 8291) and signed with VAPID (RFC 8292); only browser push services are accepted as endpoints, and dropped subscriptions are removed.
-- 27 automated tests (was 26).
+- Fixed: behind Caddy every request seemed to come from the proxy, so the limit of 20 SMS codes an hour applied to all users together. The client address now comes from `X-Forwarded-For` when `TRUST_PROXY=1` (set in `compose.yaml`) and is ignored otherwise.
+- Sessions move from `localStorage` to an `HttpOnly`, `SameSite=Strict` cookie (`Secure` in production). Cookie-signed changes from another site are refused, and the session token is no longer accepted in the URL (the live stream uses the cookie).
+- Leaflet is served from the app instead of unpkg.com; the Content Security Policy now allows scripts and styles only from the app itself.
+- Runs on Node 22.18+ without experimental flags; the Docker image uses Node 24 LTS.
+- Browser test with Playwright: sign-up with an SMS code, booking, and every trip step arriving live.
+- 32 automated server tests (was 27) and 1 browser test.
 
 ## 2.2.0 (December 2026)
 

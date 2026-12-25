@@ -37,9 +37,9 @@ const SECURITY_HEADERS: Record<string, string> = {
   "Permissions-Policy": "geolocation=(self), camera=(), microphone=()",
   "Content-Security-Policy": [
     "default-src 'self'",
-    "script-src 'self' https://unpkg.com",
-    "style-src 'self' https://unpkg.com",
-    "img-src 'self' data: https://*.tile.openstreetmap.org https://unpkg.com",
+    "script-src 'self'",
+    "style-src 'self'",
+    "img-src 'self' data: https://*.tile.openstreetmap.org",
     "connect-src 'self' https://nominatim.openstreetmap.org",
     "manifest-src 'self'",
     "worker-src 'self'",
@@ -49,10 +49,11 @@ const SECURITY_HEADERS: Record<string, string> = {
   ].join("; "),
 };
 
-export function sendJson(res: ServerResponse, status: number, body: unknown): void {
+export function sendJson(res: ServerResponse, status: number, body: unknown, extra: Record<string, string> = {}): void {
   const data = JSON.stringify(body);
   res.writeHead(status, {
     ...SECURITY_HEADERS,
+    ...extra,
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(data),
     "Cache-Control": "no-store",

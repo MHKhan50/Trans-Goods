@@ -57,7 +57,7 @@ async function operatorToken(phone = "03005550000") {
 /** Read Server-Sent Events until `predicate` matches one, or time out. */
 async function waitForEvent(token: string, name: string, predicate: (data: any) => boolean, trigger: () => Promise<unknown>) {
   const ctrl = new AbortController();
-  const res = await fetch(`${base}/api/events?token=${token}`, { signal: ctrl.signal });
+  const res = await fetch(`${base}/api/events`, { signal: ctrl.signal, headers: { Authorization: `Bearer ${token}` } });
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let buf = "";

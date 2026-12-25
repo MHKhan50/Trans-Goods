@@ -1,6 +1,6 @@
 # API
 
-All endpoints are JSON. Signed-in calls send `Authorization: Bearer <token>`.
+All endpoints are JSON. Signed-in calls send the `tg_session` cookie (set by register, login and reset; `HttpOnly`, `SameSite=Strict`) or `Authorization: Bearer <token>`. Changes sent with the cookie must come from the app's own origin.
 
 | Method | Path | Who | What |
 |---|---|---|---|
@@ -25,7 +25,7 @@ All endpoints are JSON. Signed-in calls send `Authorization: Bearer <token>`.
 | GET | `/api/driver/requests` | driver | Open jobs for the driver's vehicle type, nearest first |
 | POST | `/api/bookings/:id/accept` | verified driver | Accept; only the first driver succeeds |
 | POST | `/api/bookings/:id/status` | assigned driver | `{status}`: arrived → loading → in_transit → delivered |
-| GET | `/api/events?token=` | signed in | Server-Sent Events: `booking`, `driver_location`, `requests_changed`, and `account` for drivers when the office changes their status |
+| GET | `/api/events` | signed in (cookie or bearer token) | Server-Sent Events: `booking`, `driver_location`, `requests_changed`, and `account` for drivers when the office changes their status |
 | GET | `/api/push/key` | anyone | Public VAPID key for `pushManager.subscribe` |
 | POST | `/api/push/subscribe` | signed in | The browser's `PushSubscription` JSON; only browser push services are accepted |
 | POST | `/api/push/unsubscribe` | signed in | `{endpoint}` |

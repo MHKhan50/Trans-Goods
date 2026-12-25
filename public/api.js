@@ -1,6 +1,5 @@
 // Thin wrapper around the TransGoods REST API and its live event stream.
-let token = null;
-try { token = localStorage.getItem("tg.token"); } catch { /* storage unavailable */ }
+// The session lives in an HttpOnly cookie set by the server, so no script on the page can read it.
 
 export class ApiError extends Error {
   constructor(status, message) {
@@ -9,22 +8,13 @@ export class ApiError extends Error {
   }
 }
 
-export function setToken(next) {
-  token = next;
-  try {
-    if (next) localStorage.setItem("tg.token", next);
-    else localStorage.removeItem("tg.token");
-  } catch { /* ignore */ }
-}
-
-export function hasToken() { return Boolean(token); }
-
 export async function api(method, path, body) {
   let res;
   try {
     res = await fetch(path, {
       method,
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch {
@@ -33,7 +23,6 @@ export async function api(method, path, body) {
   let data = {};
   try { data = await res.json(); } catch { /* empty body */ }
   if (!res.ok) {
-    if (res.status === 401) setToken(null);
     throw new ApiError(res.status, data.error || res.statusText);
   }
   return data;
@@ -41,8 +30,8 @@ export async function api(method, path, body) {
 
 /** Open the live event stream. Reconnects automatically (EventSource does this itself). */
 export function connectEvents(handlers) {
-  if (!token || typeof EventSource === "undefined") return () => {};
-  const es = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
+  if (typeof EventSource === "undefined") return () => {};
+  const es = new EventSource("/api/events"); // same-origin, so the session cookie is sent
   for (const [name, fn] of Object.entries(handlers)) {
     es.addEventListener(name, (e) => {
       try { fn(JSON.parse(e.data)); } catch { /* ignore malformed event */ }

@@ -15,7 +15,7 @@ import { smsFromEnv, type SmsSender } from "./sms.ts";
 import { generateVapidKeys, WebPush, type PushMessage } from "./push.ts";
 import { randomInt, timingSafeEqual } from "node:crypto";
 
-export const VERSION = "2.2.0";
+export const VERSION = "2.3.0";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export interface AppOptions {
@@ -25,7 +25,14 @@ export interface AppOptions {
   sms?: SmsSender;
   /** Web Push sender. Defaults to VAPID keys from the environment or, failing that, keys kept in the database. */
   push?: WebPush;
+  /**
+   * Set when the app runs behind one trusted reverse proxy (Caddy in compose.yaml). The client address is then the
+   * last entry of X-Forwarded-For, which the proxy writes. Defaults to TRUST_PROXY=1 in the environment.
+   */
+  trustProxy?: boolean;
 }
+
+export const SESSION_COOKIE = "tg_session";
 
 const OTP_MINUTES = 10;
 const OTP_MAX_TRIES = 5;
@@ -61,18 +68,62 @@ export function createApp(opts: AppOptions = {}): App {
   const otpPhoneLimiter = new RateLimiter(5, 60 * 60_000); // codes per number per hour
   const otpIpLimiter = new RateLimiter(20, 60 * 60_000); // codes per address per hour
   const push = opts.push ?? defaultPush(store);
+  const trustProxy = opts.trustProxy ?? process.env.TRUST_PROXY === "1";
+
+  /** The real client address: the socket peer, or the address our own proxy saw. */
+  function clientIp(req: IncomingMessage): string {
+    if (trustProxy) {
+      const xff = req.headers["x-forwarded-for"];
+      const last = (Array.isArray(xff) ? xff.join(",") : xff ?? "").split(",").map((v) => v.trim()).filter(Boolean).pop();
+      if (last) return last;
+    }
+    return req.socket.remoteAddress ?? "";
+  }
+
+  function isHttps(req: IncomingMessage): boolean {
+    return (trustProxy && req.headers["x-forwarded-proto"] === "https") || process.env.NODE_ENV === "production";
+  }
+
+  /** Sessions travel in an HttpOnly cookie, so page scripts can never read them. */
+  function sessionCookie(req: IncomingMessage, token: string | null): string {
+    const attrs = ["Path=/", "HttpOnly", "SameSite=Strict", ...(isHttps(req) ? ["Secure"] : [])];
+    return token
+      ? [`${SESSION_COOKIE}=${token}`, `Max-Age=${SESSION_DAYS * 86_400}`, ...attrs].join("; ")
+      : [`${SESSION_COOKIE}=`, "Max-Age=0", ...attrs].join("; ");
+  }
+
+  function readCookie(req: IncomingMessage, name: string): string | null {
+    for (const part of (req.headers.cookie ?? "").split(";")) {
+      const [k, ...v] = part.trim().split("=");
+      if (k === name) return v.join("=") || null;
+    }
+    return null;
+  }
+
+  /** Start a session: cookie for the browser app, token in the body for API clients. */
+  function signIn(req: IncomingMessage, res: ServerResponse, status: number, userId: number, user: unknown): void {
+    const token = issueSession(userId);
+    sendJson(res, status, { token, user }, { "Set-Cookie": sessionCookie(req, token) });
+  }
 
   // ---------- helpers ----------
 
-  function bearer(req: IncomingMessage, url: URL): string | null {
+  /** The session token from the Authorization header (API clients) or the session cookie (the browser app). */
+  function bearer(req: IncomingMessage, _url?: URL): { token: string; cookie: boolean } | null {
     const h = req.headers.authorization;
-    if (h?.startsWith("Bearer ")) return h.slice(7).trim();
-    return url.searchParams.get("token"); // EventSource cannot set headers
+    if (h?.startsWith("Bearer ")) return { token: h.slice(7).trim(), cookie: false };
+    const c = readCookie(req, SESSION_COOKIE);
+    return c ? { token: c, cookie: true } : null;
   }
 
   function auth(ctx: Ctx, role?: Role): UserRow {
-    const token = bearer(ctx.req, ctx.url);
-    const user = token ? store.sessionUser(hashToken(token)) : undefined;
+    const b = bearer(ctx.req, ctx.url);
+    // Cookies are sent by the browser on its own, so a cookie-signed change must come from our own pages.
+    if (b?.cookie && ctx.req.method !== "GET" && ctx.req.method !== "HEAD") {
+      const origin = ctx.req.headers.origin;
+      if (origin && new URL(origin).host !== ctx.req.headers.host) throw new HttpError(403, "cross-site request refused");
+    }
+    const user = b ? store.sessionUser(hashToken(b.token)) : undefined;
     if (!user) throw new HttpError(401, "please sign in");
     if (role && user.role !== role) throw new HttpError(403, `only a ${role} can do this`);
     return user;
@@ -258,7 +309,7 @@ export function createApp(opts: AppOptions = {}): App {
     if (purpose === "register" && user) throw new HttpError(409, "this mobile number is already registered");
     const last = store.otp(phone, purpose);
     if (last && Date.now() - last.created_at < 60_000) throw new HttpError(429, "please wait a minute before asking for another code");
-    if (!otpIpLimiter.allow(req.socket.remoteAddress ?? "") || !otpPhoneLimiter.allow(phone)) {
+    if (!otpIpLimiter.allow(clientIp(req)) || !otpPhoneLimiter.allow(phone)) {
       throw new HttpError(429, "too many codes asked for, please try again later");
     }
     // For a reset of an unknown number say nothing different, so numbers cannot be probed.
@@ -286,7 +337,7 @@ export function createApp(opts: AppOptions = {}): App {
     if (!user) throw new HttpError(400, "the code has expired, please ask for a new one");
     checkOtp(phone, "reset", body.code);
     store.setPassword(user.id, hashPassword(body.password as string));
-    sendJson(res, 200, { token: issueSession(user.id), user: publicUser(store.userById(user.id)!) });
+    signIn(req, res, 200, user.id, publicUser(store.userById(user.id)!));
   });
 
   route("POST", "/api/auth/register", async ({ req, res }) => {
@@ -313,25 +364,25 @@ export function createApp(opts: AppOptions = {}): App {
     if (store.userByPhone(phone)) throw new HttpError(409, "this mobile number is already registered");
     checkOtp(phone, "register", body.code);
     const id = store.createUser({ role, name, phone, passwordHash: hashPassword(body.password as string) }, driver);
-    sendJson(res, 201, { token: issueSession(id), user: publicUser(store.userById(id)!) });
+    signIn(req, res, 201, id, publicUser(store.userById(id)!));
   });
 
   route("POST", "/api/auth/login", async ({ req, res }) => {
     const body = await readJson(req);
     const phone = normalizePkMobile(body.phone);
-    const key = `${req.socket.remoteAddress}|${phone ?? ""}`;
+    const key = `${clientIp(req)}|${phone ?? ""}`;
     if (!loginLimiter.allow(key)) throw new HttpError(429, "too many attempts, please wait 15 minutes");
     const user = phone ? store.userByPhone(phone) : undefined;
     if (!user || typeof body.password !== "string" || !verifyPassword(body.password, user.password_hash)) {
       throw new HttpError(401, "wrong mobile number or password");
     }
-    sendJson(res, 200, { token: issueSession(user.id), user: publicUser(user) });
+    signIn(req, res, 200, user.id, publicUser(user));
   });
 
   route("POST", "/api/auth/logout", (ctx) => {
     auth(ctx);
-    store.deleteSession(hashToken(bearer(ctx.req, ctx.url)!));
-    sendJson(ctx.res, 200, { ok: true });
+    store.deleteSession(hashToken(bearer(ctx.req, ctx.url)!.token));
+    sendJson(ctx.res, 200, { ok: true }, { "Set-Cookie": sessionCookie(ctx.req, null) });
   });
 
   route("GET", "/api/me", (ctx) => sendJson(ctx.res, 200, { user: publicUser(auth(ctx)) }));

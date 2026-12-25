@@ -1,6 +1,7 @@
 // Offline support: the app shell is cached; API calls always go to the network.
-const CACHE = "transgoods-3.0.0-pre1";
-const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/api.js", "/i18n.js", "/map.js", "/icons/icon.svg", "/manifest.webmanifest"];
+const CACHE = "transgoods-2.3.0";
+const SHELL = ["/", "/index.html", "/styles.css", "/app.js", "/api.js", "/i18n.js", "/map.js", "/icons/icon.svg", "/manifest.webmanifest",
+  "/vendor/leaflet-1.9.4/leaflet.js", "/vendor/leaflet-1.9.4/leaflet.css"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

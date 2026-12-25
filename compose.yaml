@@ -12,6 +12,7 @@ services:
       DB_PATH: /data/transgoods.db
       BACKUP_DIR: /data/backups
       NODE_ENV: production
+      TRUST_PROXY: "1"  # the app is reached only through Caddy, so take the client address from X-Forwarded-For
     volumes:
       - transgoods-data:/data
     healthcheck:
