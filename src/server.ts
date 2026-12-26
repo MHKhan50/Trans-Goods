@@ -16,7 +16,7 @@ import { generateVapidKeys, WebPush, type PushMessage } from "./push.ts";
 import { routerFromEnv, type Router } from "./routing.ts";
 import { randomInt, timingSafeEqual } from "node:crypto";
 
-export const VERSION = "2.3.0";
+export const VERSION = "2.4.0";
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export interface AppOptions {

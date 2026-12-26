@@ -1,6 +1,6 @@
 {
   "name": "transgoods",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Book a loader, pickup, Mazda or truck for moving goods, with a fixed fare and live tracking.",
   "type": "module",
   "private": true,

@@ -7,8 +7,8 @@ authors:
     given-names: Muzammal
     affiliation: "Independent researcher, Glasgow, United Kingdom"
     orcid: "https://orcid.org/0009-0001-2570-5686"
-version: 2.3.0
-date-released: 2026-12-25
+version: 2.4.0
+date-released: 2026-12-26
 license: MIT
 repository-code: "https://github.com/MHKhan50/Trans-Goods"
 keywords: [logistics, goods transport, progressive web app, Pakistan, Urdu, Node.js, SQLite]
